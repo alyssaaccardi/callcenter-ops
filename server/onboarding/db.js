@@ -1,0 +1,163 @@
+const Database = require('better-sqlite3');
+const path = require('path');
+
+const DB_PATH = process.env.ONBOARDING_DB_PATH || path.join(__dirname, '..', '..', 'onboarding.db');
+const db = new Database(DB_PATH);
+
+db.pragma('journal_mode = WAL');
+db.pragma('foreign_keys = ON');
+
+db.exec(`
+CREATE TABLE IF NOT EXISTS tracks (
+  id INTEGER PRIMARY KEY AUTOINCREMENT,
+  key TEXT NOT NULL UNIQUE,
+  name TEXT NOT NULL,
+  active INTEGER NOT NULL DEFAULT 1
+);
+
+CREATE TABLE IF NOT EXISTS positions (
+  id INTEGER PRIMARY KEY AUTOINCREMENT,
+  track_id INTEGER NOT NULL REFERENCES tracks(id),
+  key TEXT NOT NULL,
+  name TEXT NOT NULL,
+  active INTEGER NOT NULL DEFAULT 1,
+  UNIQUE(track_id, key)
+);
+
+CREATE TABLE IF NOT EXISTS candidates (
+  id INTEGER PRIMARY KEY AUTOINCREMENT,
+  track_id INTEGER NOT NULL REFERENCES tracks(id),
+  position_id INTEGER NOT NULL REFERENCES positions(id),
+  stage TEXT NOT NULL DEFAULT 'New',
+  owner_user TEXT,
+  name TEXT NOT NULL,
+  email TEXT,
+  phone TEXT,
+  source TEXT NOT NULL DEFAULT 'manual',
+  resume_s3_key TEXT,
+  application_token TEXT UNIQUE,
+  application_status TEXT NOT NULL DEFAULT 'not_started',
+  created_at TEXT NOT NULL DEFAULT (datetime('now')),
+  updated_at TEXT NOT NULL DEFAULT (datetime('now'))
+);
+
+CREATE TABLE IF NOT EXISTS stage_history (
+  id INTEGER PRIMARY KEY AUTOINCREMENT,
+  candidate_id INTEGER NOT NULL REFERENCES candidates(id) ON DELETE CASCADE,
+  from_stage TEXT,
+  to_stage TEXT NOT NULL,
+  changed_by TEXT NOT NULL,
+  created_at TEXT NOT NULL DEFAULT (datetime('now'))
+);
+
+CREATE TABLE IF NOT EXISTS email_threads (
+  thread_id TEXT PRIMARY KEY,
+  candidate_id INTEGER REFERENCES candidates(id) ON DELETE SET NULL,
+  from_address TEXT,
+  subject TEXT,
+  snippet TEXT,
+  last_message_at TEXT,
+  payload_json TEXT,
+  created_at TEXT NOT NULL DEFAULT (datetime('now')),
+  updated_at TEXT NOT NULL DEFAULT (datetime('now'))
+);
+
+CREATE TABLE IF NOT EXISTS email_messages (
+  message_id TEXT PRIMARY KEY,
+  thread_id TEXT NOT NULL REFERENCES email_threads(thread_id) ON DELETE CASCADE,
+  from_address TEXT,
+  to_address TEXT,
+  subject TEXT,
+  body_text TEXT,
+  body_html TEXT,
+  sent_at TEXT,
+  payload_json TEXT,
+  created_at TEXT NOT NULL DEFAULT (datetime('now'))
+);
+
+CREATE TABLE IF NOT EXISTS interviews (
+  id INTEGER PRIMARY KEY AUTOINCREMENT,
+  candidate_id INTEGER NOT NULL REFERENCES candidates(id) ON DELETE CASCADE,
+  calendar_event_id TEXT UNIQUE,
+  meet_link TEXT,
+  start_at TEXT NOT NULL,
+  end_at TEXT NOT NULL,
+  created_by TEXT NOT NULL,
+  created_at TEXT NOT NULL DEFAULT (datetime('now'))
+);
+
+CREATE TABLE IF NOT EXISTS training_sessions (
+  id INTEGER PRIMARY KEY AUTOINCREMENT,
+  calendar_event_id TEXT UNIQUE,
+  title TEXT NOT NULL,
+  meet_link TEXT,
+  start_at TEXT NOT NULL,
+  end_at TEXT NOT NULL,
+  capacity INTEGER,
+  created_by TEXT NOT NULL,
+  created_at TEXT NOT NULL DEFAULT (datetime('now'))
+);
+
+CREATE TABLE IF NOT EXISTS candidate_training (
+  candidate_id INTEGER NOT NULL REFERENCES candidates(id) ON DELETE CASCADE,
+  training_session_id INTEGER NOT NULL REFERENCES training_sessions(id) ON DELETE CASCADE,
+  enrolled_at TEXT NOT NULL DEFAULT (datetime('now')),
+  PRIMARY KEY(candidate_id, training_session_id)
+);
+
+CREATE TABLE IF NOT EXISTS application_submissions (
+  id INTEGER PRIMARY KEY AUTOINCREMENT,
+  candidate_id INTEGER NOT NULL REFERENCES candidates(id) ON DELETE CASCADE,
+  answers_json TEXT NOT NULL,
+  submitted_at TEXT NOT NULL DEFAULT (datetime('now'))
+);
+
+CREATE TABLE IF NOT EXISTS notes (
+  id INTEGER PRIMARY KEY AUTOINCREMENT,
+  candidate_id INTEGER NOT NULL REFERENCES candidates(id) ON DELETE CASCADE,
+  user TEXT NOT NULL,
+  body TEXT NOT NULL,
+  created_at TEXT NOT NULL DEFAULT (datetime('now'))
+);
+
+CREATE TABLE IF NOT EXISTS activity_log (
+  id INTEGER PRIMARY KEY AUTOINCREMENT,
+  user TEXT NOT NULL,
+  action TEXT NOT NULL,
+  target_type TEXT NOT NULL,
+  target_id TEXT NOT NULL,
+  payload_json TEXT NOT NULL DEFAULT '{}',
+  created_at TEXT NOT NULL DEFAULT (datetime('now'))
+);
+
+CREATE TABLE IF NOT EXISTS email_templates (
+  id INTEGER PRIMARY KEY AUTOINCREMENT,
+  name TEXT NOT NULL UNIQUE,
+  subject TEXT NOT NULL DEFAULT '',
+  body TEXT NOT NULL DEFAULT '',
+  updated_by TEXT,
+  updated_at TEXT NOT NULL DEFAULT (datetime('now'))
+);
+
+CREATE TABLE IF NOT EXISTS settings (
+  key TEXT PRIMARY KEY,
+  value TEXT NOT NULL,
+  updated_at TEXT NOT NULL DEFAULT (datetime('now'))
+);
+
+CREATE INDEX IF NOT EXISTS idx_candidates_stage ON candidates(stage, created_at);
+CREATE INDEX IF NOT EXISTS idx_candidates_track_position ON candidates(track_id, position_id);
+CREATE INDEX IF NOT EXISTS idx_stage_history_candidate ON stage_history(candidate_id, created_at);
+CREATE INDEX IF NOT EXISTS idx_email_threads_candidate ON email_threads(candidate_id, last_message_at);
+CREATE INDEX IF NOT EXISTS idx_email_messages_thread ON email_messages(thread_id, sent_at);
+CREATE INDEX IF NOT EXISTS idx_activity_log_created ON activity_log(created_at);
+CREATE INDEX IF NOT EXISTS idx_activity_log_target ON activity_log(target_type, target_id, created_at);
+`);
+
+const seedTrack = db.prepare('INSERT OR IGNORE INTO tracks (key, name) VALUES (?, ?)');
+seedTrack.run('us', 'US');
+const usTrack = db.prepare("SELECT id FROM tracks WHERE key = 'us'").get();
+db.prepare('INSERT OR IGNORE INTO positions (track_id, key, name) VALUES (?, ?, ?)')
+  .run(usTrack.id, 'telephone_operator', 'Telephone Operator');
+
+module.exports = { db, DB_PATH };

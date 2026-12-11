@@ -334,7 +334,7 @@ app.get('/api/users', requireRole('super_admin'), (req, res) => {
   res.json({ users: Object.entries(users).map(([email, u]) => ({ email, ...u })) });
 });
 
-const VALID_ROLES = ['super_admin', 'call_center_ops', 'tv_display', 'support', 'tech', 'zendesk_auditor', 'billing', 'scriptor', 'staffing', 'newsletter_contributor', 'rob_ai_board', 'qa_admin', 'qa_tester', 'qa_leadership', 'ai_bot_qc', 'ai_bot_qc_admin', 'ai_bot_qc_intern'];
+const VALID_ROLES = ['super_admin', 'call_center_ops', 'tv_display', 'support', 'tech', 'zendesk_auditor', 'billing', 'scriptor', 'staffing', 'newsletter_contributor', 'rob_ai_board', 'onboarding', 'qa_admin', 'qa_tester', 'qa_leadership', 'ai_bot_qc', 'ai_bot_qc_admin', 'ai_bot_qc_intern'];
 
 app.post('/api/users', requireRole('super_admin'), (req, res) => {
   const { email, name, role, additionalRoles = [] } = req.body;
@@ -6197,6 +6197,411 @@ app.post('/api/scriptor/docx', requireRole(...SCRIBE_ROLES), async (req, res) =>
   }
 });
 
+// ─── Invoice Reconciliation (read-only) ──────────────────────────────────────
+const INVOICE_RECONCILIATION_ROLES = ['super_admin', 'call_center_ops', 'billing'];
+const invoiceReviewUpload = multer({
+  storage: multer.memoryStorage(),
+  limits: { fileSize: 15 * 1024 * 1024, files: 20 },
+});
+const invoiceReviewJobs = new Map();
+const INVOICE_REVIEW_MAX_ROWS = 5000;
+
+function invoiceReviewHeaderKey(value) {
+  return String(value || '').toLowerCase().replace(/[^a-z0-9]/g, '');
+}
+
+function invoiceReviewColumn(headers, aliases) {
+  const keys = new Set(aliases.map(invoiceReviewHeaderKey));
+  return headers.findIndex(header => keys.has(invoiceReviewHeaderKey(header)));
+}
+
+function parseInvoiceReviewDate(value) {
+  const text = String(value || '').trim();
+  let match = text.match(/^(\d{4})[-/](\d{1,2})[-/](\d{1,2})/);
+  let date;
+  if (match) date = `${match[1]}-${match[2].padStart(2, '0')}-${match[3].padStart(2, '0')}`;
+  match = text.match(/^(\d{1,2})[/-](\d{1,2})[/-](\d{2}|\d{4})$/);
+  if (!date && match) {
+    const year = Number(match[3]) < 100 ? 2000 + Number(match[3]) : Number(match[3]);
+    date = `${year}-${match[1].padStart(2, '0')}-${match[2].padStart(2, '0')}`;
+  }
+  if (!date) return null;
+  const [year, month, day] = date.split('-').map(Number);
+  const parsed = new Date(Date.UTC(year, month - 1, day));
+  return parsed.getUTCFullYear() === year && parsed.getUTCMonth() === month - 1 && parsed.getUTCDate() === day
+    ? date
+    : null;
+}
+
+function invoiceReviewDateFromFileName(filename) {
+  const name = path.basename(String(filename || ''));
+  const match = name.match(/(?:^|[\s_-])(\d{1,2})[_-](\d{1,2})[_-](\d{4})(?=$|[\s_.-])/);
+  if (!match) return null;
+  return parseInvoiceReviewDate(`${match[1]}/${match[2]}/${match[3]}`);
+}
+
+function parseInvoiceReviewAmount(value) {
+  const text = String(value ?? '').trim();
+  if (!text) return null;
+  const negative = /^\(.*\)$/.test(text);
+  const parsed = Number(text.replace(/[,$\s()]/g, ''));
+  if (!Number.isFinite(parsed)) return null;
+  return Math.round((negative ? -parsed : parsed) * 100) / 100;
+}
+
+function invoiceReviewOutlierBounds(values) {
+  if (values.length < 4) return null;
+  const sorted = [...values].sort((a, b) => a - b);
+  const percentile = p => sorted[Math.floor((sorted.length - 1) * p)];
+  const q1 = percentile(0.25);
+  const q3 = percentile(0.75);
+  const spread = q3 - q1;
+  if (spread === 0) {
+    const median = percentile(0.5);
+    return { low: median > 0 ? median / 5 : null, high: median > 0 ? median * 5 : 0 };
+  }
+  return { low: q1 - 3 * spread, high: q3 + 3 * spread };
+}
+
+function invoiceReviewTotal(invoice) {
+  for (const key of ['total', 'total_amount', 'amount']) {
+    if (invoice?.[key] !== undefined && invoice?.[key] !== null && invoice?.[key] !== '') {
+      return parseInvoiceReviewAmount(invoice[key]);
+    }
+  }
+  return null;
+}
+
+function invoiceReviewParseFiles(files) {
+  const rows = [];
+  for (const file of files) {
+    if (!/\.csv$/i.test(file.originalname || '')) {
+      throw new Error(`${file.originalname || 'An uploaded file'} is not a .csv file.`);
+    }
+    let sheetRows;
+    try {
+      const workbook = XLSX.read(file.buffer, { type: 'buffer', raw: false });
+      const sheet = workbook.Sheets[workbook.SheetNames[0]];
+      sheetRows = sheet ? XLSX.utils.sheet_to_json(sheet, { header: 1, defval: '', raw: false, blankrows: false }) : [];
+    } catch (e) {
+      throw new Error(`Could not read ${file.originalname}: ${e.message}`);
+    }
+    if (sheetRows.length < 2) throw new Error(`${file.originalname} has no data rows.`);
+
+    const headers = sheetRows[0].map(value => String(value || '').trim());
+    const fileInvoiceDate = invoiceReviewDateFromFileName(file.originalname);
+    const columns = {
+      customerNumber: invoiceReviewColumn(headers, ['customer number', 'customer #', 'customer id', 'chargeover customer id', 'chargeover customer number', 'co customer id', 'co customer number', 'account number']),
+      customerName: invoiceReviewColumn(headers, ['customer name', 'company name', 'company', 'account name', 'client', 'client name', 'customer']),
+      invoiceDate: invoiceReviewColumn(headers, ['invoice date', 'date', 'billing date', 'bill date']),
+      amount: invoiceReviewColumn(headers, ['invoice', 'invoice amount', 'invoice amount usd', 'amount', 'amount usd', 'invoice total', 'total amount', 'total usd', 'total', 'amount due']),
+      tenant: invoiceReviewColumn(headers, ['client type', 'tenant', 'chargeover tenant', 'co tenant']),
+    };
+    const missingFields = Object.entries(columns).filter(([field, index]) =>
+      field !== 'tenant' && field !== 'invoiceDate' && index < 0
+    ).map(([field]) => ({
+      customerNumber: 'customer number',
+      customerName: 'customer name',
+      invoiceDate: 'invoice date',
+      amount: 'invoice amount',
+    }[field]));
+    if (columns.invoiceDate < 0 && !fileInvoiceDate) missingFields.push('invoice date (or a date in the filename, e.g. 11_30_2026)');
+    if (missingFields.length) {
+      throw new Error(`${file.originalname} is missing required column(s): ${missingFields.join(', ')}. Found: ${headers.filter(Boolean).join(', ') || 'no headers'}.`);
+    }
+
+    sheetRows.slice(1).forEach((cells, index) => {
+      if (!cells.some(value => String(value ?? '').trim())) return;
+      const amount = parseInvoiceReviewAmount(cells[columns.amount]);
+      const invoiceDate = (columns.invoiceDate >= 0 ? parseInvoiceReviewDate(cells[columns.invoiceDate]) : null) || fileInvoiceDate;
+      const customerNumber = String(cells[columns.customerNumber] ?? '').trim();
+      const customerName = String(cells[columns.customerName] ?? '').trim();
+      const tenantValue = columns.tenant >= 0 ? String(cells[columns.tenant] ?? '').trim().toUpperCase() : '';
+      const row = {
+        fileName: file.originalname,
+        rowNumber: index + 2,
+        customerNumber,
+        customerName,
+        invoiceDate,
+        amount,
+        tenantHint: ['AL', 'RS'].includes(tenantValue) ? tenantValue : '',
+        status: 'invalid-row',
+        message: '',
+        outlier: false,
+        uploadDuplicate: false,
+        tenant: null,
+        chargeOverCompany: null,
+        invoiceId: null,
+        invoiceAmount: null,
+        invoiceStatus: null,
+      };
+      if (!customerNumber || !customerName || !invoiceDate || amount === null) {
+        const missing = [];
+        if (!customerNumber) missing.push('customer number');
+        if (!customerName) missing.push('customer name');
+        if (!invoiceDate) missing.push('valid invoice date');
+        if (amount === null) missing.push('valid amount');
+        row.message = `Missing or invalid ${missing.join(', ')}.`;
+      } else {
+        row.status = 'pending';
+      }
+      rows.push(row);
+    });
+  }
+  if (!rows.length) throw new Error('No non-empty CSV data rows were found.');
+  if (rows.length > INVOICE_REVIEW_MAX_ROWS) {
+    throw new Error(`The upload has ${rows.length} rows; the limit is ${INVOICE_REVIEW_MAX_ROWS}. Split the files into smaller batches.`);
+  }
+  return rows;
+}
+
+async function fetchInvoiceReviewInvoices(tenant, customerId, months) {
+  const earliestMonth = [...months].sort()[0];
+  const out = [];
+  let offset = 0;
+  const pageSize = 200;
+  while (true) {
+    const page = await chargeoverGet(tenant, '/invoice', {
+      where: `customer_id:EQUALS:${customerId}`,
+      expand: 'line_items',
+      order: 'date:desc',
+      limit: pageSize,
+      offset,
+    });
+    if (!Array.isArray(page) || page.length === 0) break;
+    let reachedEarlierMonth = false;
+    for (const invoice of page) {
+      const date = String(invoice.date || '').slice(0, 10);
+      const month = date.slice(0, 7);
+      if (month && month < earliestMonth) reachedEarlierMonth = true;
+      if (months.has(month)) out.push(invoice);
+    }
+    if (reachedEarlierMonth || page.length < pageSize) break;
+    offset += page.length;
+    await new Promise(resolve => setTimeout(resolve, 100));
+  }
+  return out;
+}
+
+async function runInvoiceReview(jobId, rows) {
+  const job = invoiceReviewJobs.get(jobId);
+  if (!job) return;
+  try {
+    const customersByTenant = {};
+    for (const tenant of ['AL', 'RS']) {
+      if (!CHARGEOVER_TENANTS[tenant]?.auth) {
+        throw new Error(`ChargeOver tenant "${tenant}" is not configured; both tenants are required for an unambiguous review.`);
+      }
+      const customers = await chargeoverListAll(tenant, '/customer');
+      const byNumber = new Map();
+      for (const customer of customers) {
+        const identifiers = [customer.customer_id, customer.customer_number, customer.number]
+          .filter(value => value !== undefined && value !== null && String(value).trim());
+        for (const identifier of identifiers) {
+          const key = String(identifier).trim();
+          const matches = byNumber.get(key) || [];
+          if (!matches.some(item => String(item.customer_id) === String(customer.customer_id))) matches.push(customer);
+          byNumber.set(key, matches);
+        }
+      }
+      customersByTenant[tenant] = byNumber;
+    }
+
+    const duplicateRows = new Map();
+    const customerGroups = new Map();
+    for (const row of rows) {
+      if (row.status !== 'pending') continue;
+      const duplicateKey = `${row.tenantHint}|${row.customerNumber}|${normalizeCompanyKey(row.customerName)}|${row.invoiceDate}|${row.amount}`;
+      const duplicates = duplicateRows.get(duplicateKey) || [];
+      duplicates.push(row);
+      duplicateRows.set(duplicateKey, duplicates);
+
+      const candidates = ['AL', 'RS']
+        .flatMap(tenant => (customersByTenant[tenant].get(row.customerNumber) || [])
+          .map(customer => ({ tenant, customer })));
+      if (!candidates.length) {
+        row.status = 'customer-not-found';
+        row.message = row.tenantHint
+          ? `Customer number was not found in the ${row.tenantHint} ChargeOver tenant.`
+          : 'Customer number was not found in either ChargeOver tenant.';
+        continue;
+      }
+      const tenantCandidates = row.tenantHint
+        ? candidates.filter(candidate => candidate.tenant === row.tenantHint)
+        : candidates;
+      if (!tenantCandidates.length) {
+        row.status = 'customer-not-found';
+        row.tenant = row.tenantHint;
+        row.chargeOverCompany = candidates.map(candidate => `${candidate.tenant}: ${candidate.customer.company || '(unnamed)'}`).join(' / ');
+        row.message = `Customer number exists in ${candidates.map(candidate => candidate.tenant).join(' / ')}, but not in the CSV's ${row.tenantHint} tenant.`;
+        continue;
+      }
+      const exactMatches = candidates.filter(candidate =>
+        normalizeCompanyKey(candidate.customer.company || '') === normalizeCompanyKey(row.customerName));
+      const selectedCandidates = row.tenantHint
+        ? exactMatches.filter(candidate => candidate.tenant === row.tenantHint)
+        : exactMatches;
+      if (selectedCandidates.length !== 1) {
+        row.status = 'customer-name-mismatch';
+        row.chargeOverCompany = tenantCandidates.map(candidate => candidate.customer.company || '(unnamed)').join(' / ');
+        row.tenant = row.tenantHint || tenantCandidates.map(candidate => candidate.tenant).join(' / ');
+        row.message = selectedCandidates.length > 1
+          ? 'Customer number and name match multiple ChargeOver customers; tenant is ambiguous.'
+          : 'Customer number exists, but the ChargeOver customer name does not match the CSV.';
+        continue;
+      }
+      const { tenant, customer } = selectedCandidates[0];
+      row.tenant = tenant;
+      row.chargeOverCompany = customer.company || '';
+      const groupKey = `${tenant}:${customer.customer_id}`;
+      const group = customerGroups.get(groupKey) || { tenant, customerId: String(customer.customer_id), months: new Set(), rows: [] };
+      group.months.add(row.invoiceDate.slice(0, 7));
+      group.rows.push(row);
+      customerGroups.set(groupKey, group);
+    }
+
+    for (const duplicates of duplicateRows.values()) {
+      if (duplicates.length < 2) continue;
+      for (const row of duplicates) {
+        row.uploadDuplicate = true;
+      }
+    }
+
+    const outliersByFile = new Map();
+    for (const row of rows) {
+      if (row.amount === null) continue;
+      const values = outliersByFile.get(row.fileName) || [];
+      values.push(row.amount);
+      outliersByFile.set(row.fileName, values);
+    }
+    for (const row of rows) {
+      if (row.amount === null) continue;
+      const bounds = invoiceReviewOutlierBounds(outliersByFile.get(row.fileName) || []);
+      if (bounds && (row.amount < bounds.low || row.amount > bounds.high)) {
+        row.outlier = true;
+      }
+    }
+
+    const groups = [...customerGroups.values()];
+    job.total = groups.length;
+    job.done = 0;
+    const reconcileGroup = async group => {
+      let invoices;
+      try {
+        invoices = await fetchInvoiceReviewInvoices(group.tenant, group.customerId, group.months);
+      } catch (e) {
+        for (const row of group.rows) {
+          if (row.status === 'pending') {
+            row.status = 'verification-error';
+            row.message = `Could not verify invoices in ChargeOver: ${e.response?.data?.message || e.message}`;
+          }
+        }
+        job.done++;
+        return;
+      }
+      for (const row of group.rows) {
+        if (row.status !== 'pending') continue;
+        const monthInvoices = invoices.filter(invoice => String(invoice.date || '').slice(0, 7) === row.invoiceDate.slice(0, 7));
+        const sameMonth = monthInvoices.filter(invoice => !invoice.is_void && !invoice.void_datetime);
+        if (!sameMonth.length) {
+          row.status = 'missing';
+          row.message = monthInvoices.length
+            ? 'Only voided invoices were found for this customer in the invoice month.'
+            : 'No invoice was found for this customer in the invoice month.';
+          continue;
+        }
+        const comparable = sameMonth.map(invoice => ({ invoice, amount: invoiceReviewTotal(invoice) }));
+        const matches = comparable.filter(item => item.amount !== null && Math.abs(item.amount - row.amount) <= 0.01);
+        const selected = matches[0] || comparable[0];
+        row.invoiceId = selected.invoice.invoice_id ?? selected.invoice.id ?? null;
+        row.invoiceAmount = selected.amount;
+        row.invoiceStatus = selected.invoice.invoice_status_str || selected.invoice.status || null;
+        if (matches.length > 1) {
+          row.status = 'potential-duplicate';
+          row.message = `${matches.length} invoices in the same month match this amount within $0.01.`;
+        } else if (matches.length === 1) {
+          row.status = 'matched';
+          row.message = 'One invoice matches the customer, month, and amount (within $0.01).';
+        } else if (comparable.length > 1) {
+          row.status = 'potential-duplicate';
+          row.message = `${comparable.length} invoices exist for this customer in the same month; none matches the CSV amount.`;
+        } else if (selected.amount === null) {
+          row.status = 'verification-error';
+          row.message = 'An invoice exists for this month, but ChargeOver returned no readable invoice total.';
+        } else {
+          row.status = 'amount-mismatch';
+          row.message = 'An invoice exists for this customer and month, but its amount differs by more than $0.01.';
+        }
+      }
+      job.done++;
+    };
+    let nextGroup = 0;
+    const workerCount = Math.min(5, groups.length);
+    await Promise.all(Array.from({ length: workerCount }, async () => {
+      while (nextGroup < groups.length) {
+        const group = groups[nextGroup++];
+        await reconcileGroup(group);
+      }
+    }));
+
+    for (const row of rows) {
+      if (row.outlier) {
+        row.message = `${row.message ? `${row.message} ` : ''}Amount is a statistical outlier within this CSV.`;
+      }
+      if (row.uploadDuplicate) {
+        row.message = `${row.message ? `${row.message} ` : ''}The same customer, invoice date, and amount appears more than once in the uploaded CSVs.`;
+      }
+    }
+
+    job.results = rows;
+    job.summary = {
+      total: rows.length,
+      outliers: rows.filter(row => row.outlier).length,
+      statuses: rows.reduce((counts, row) => {
+        counts[row.status] = (counts[row.status] || 0) + 1;
+        return counts;
+      }, {}),
+    };
+    job.status = 'done';
+    job.finishedAt = Date.now();
+  } catch (e) {
+    job.status = 'error';
+    job.error = e.message;
+    job.finishedAt = Date.now();
+  }
+}
+
+app.post('/api/invoice-reconciliation/run', requireRole(...INVOICE_RECONCILIATION_ROLES), invoiceReviewUpload.array('files', 20), (req, res) => {
+  if (!req.files?.length) return res.status(400).json({ error: 'Select at least one CSV file.' });
+  let rows;
+  try {
+    rows = invoiceReviewParseFiles(req.files);
+  } catch (e) {
+    return res.status(400).json({ error: e.message });
+  }
+  const jobId = Date.now().toString(36) + Math.random().toString(36).slice(2, 8);
+  invoiceReviewJobs.set(jobId, { status: 'running', results: [], summary: null, done: 0, total: 0, startedAt: Date.now(), finishedAt: null });
+  runInvoiceReview(jobId, rows);
+  const cutoff = Date.now() - 2 * 60 * 60 * 1000;
+  for (const [id, job] of invoiceReviewJobs) {
+    if ((job.finishedAt || job.startedAt) < cutoff) invoiceReviewJobs.delete(id);
+  }
+  res.json({ jobId });
+});
+
+app.get('/api/invoice-reconciliation/results/:jobId', requireRole(...INVOICE_RECONCILIATION_ROLES), (req, res) => {
+  const job = invoiceReviewJobs.get(req.params.jobId);
+  if (!job) return res.status(404).json({ error: 'Reconciliation job not found or expired.' });
+  res.json({
+    status: job.status,
+    error: job.error || null,
+    done: job.done || 0,
+    total: job.total || 0,
+    results: job.status === 'done' ? job.results : [],
+    summary: job.status === 'done' ? job.summary : null,
+  });
+});
+
 // ─── Minute Usage vs. Paid Auditor ───────────────────────────────────────────
 // Ingest a "Percentage_YYYY-MM-DD.csv" export (multi-section by billing cycle
 // and billing category), enrich each row via ChargeOver by COCustomerId, and
@@ -8343,6 +8748,7 @@ import('./gridwatch.mjs')
 const { router: qaRouter } = require('./qa/routes');
 app.use('/api/qa', qaRouter);
 app.use('/api/ai-bot-qc', require('./ai-bot-qc/routes'));
+app.use('/api/onboarding', requireRole('super_admin', 'onboarding'), require('./server/onboarding/routes'));
 
 app.use('/api/grid', requireRole('super_admin', 'staffing'), (req, res, next) => {
   if (!_gridwatchRouter) return res.status(503).json({ error: 'Grid Watch initializing' });

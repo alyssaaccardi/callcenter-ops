@@ -25,6 +25,12 @@ DATA_EXCLUDES=(
   --exclude='qa-platform.db'
   --exclude='qa-platform.db-wal'
   --exclude='qa-platform.db-shm'
+  --exclude='sessions.db'
+  --exclude='sessions.db-wal'
+  --exclude='sessions.db-shm'
+  --exclude='onboarding.db'
+  --exclude='onboarding.db-wal'
+  --exclude='onboarding.db-shm'
   --exclude='backups/'
 )
 

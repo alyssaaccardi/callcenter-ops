@@ -29,6 +29,7 @@ import WhatsNew from './components/WhatsNew';
 import ZendeskAuditor from './modules/ZendeskAuditor';
 import ZendeskAdminOverview from './modules/ZendeskAdminOverview';
 import MinuteAuditor from './modules/MinuteAuditor';
+import InvoiceReconciliation from './modules/InvoiceReconciliation';
 import OverageAlerter from './modules/OverageAlerter';
 import SalespersonAuditor from './modules/SalespersonAuditor';
 import NoChargeLeaderboard from './modules/NoChargeLeaderboard';
@@ -40,6 +41,7 @@ import RobAiBoardPage from './pages/RobAiBoardPage';
 import BelizeGridWatch from './modules/BelizeGridWatch';
 import QaTesting from './modules/QaTesting';
 import AiBotQc, { RecordingView } from './modules/AiBotQc';
+import OnboardingBoard from './modules/OnboardingBoard';
 
 // Single source of truth for which "experience" a user gets at the root URL.
 // scriptor-only users get the chrome-less Rob-osetta Stone app (no sidebar);
@@ -68,6 +70,7 @@ function Dashboard() {
     user?.role === 'newsletter_contributor' ? 'ring-leader'      :
     user?.role === 'scriptor'               ? 'scriptor'         :
     user?.role === 'rob_ai_board'           ? 'rob-ai-board'     :
+    user?.role === 'onboarding'             ? 'onboarding'       :
     user?.role === 'staffing'               ? 'belize-grid-watch':
     user?.role === 'qa_admin'               ? 'qa-testing':
     user?.role === 'qa_tester'              ? 'qa-testing':
@@ -92,6 +95,7 @@ function DashboardInner({ user, defaultModule }) {
   const isScribe     = hasRole('super_admin', 'scriptor');
   const isRobAiBoard = hasRole('super_admin', 'rob_ai_board');
   const isStaffing   = hasRole('super_admin', 'staffing');
+  const isOnboarding = hasRole('super_admin', 'onboarding');
   const isQa         = hasRole('super_admin', 'qa_admin', 'qa_tester', 'qa_leadership');
   const isAiBotQc    = hasRole('super_admin', 'ai_bot_qc', 'ai_bot_qc_admin');
 
@@ -114,6 +118,7 @@ function DashboardInner({ user, defaultModule }) {
     'zendesk-auditor':  isAnalytics ? <ZendeskAuditor /> : null,
     'zendesk-admin-overview': hasRole('super_admin') ? <ZendeskAdminOverview /> : null,
     'minute-auditor':   isBilling ? <MinuteAuditor /> : null,
+    'invoice-reconciliation': isBilling ? <InvoiceReconciliation /> : null,
     'salesperson-auditor': isBilling ? <SalespersonAuditor /> : null,
     'overage-alerter':  isBilling ? <OverageAlerter /> : null,
     'nocharge-leaderboard': isBilling ? <NoChargeLeaderboard /> : null,
@@ -121,13 +126,14 @@ function DashboardInner({ user, defaultModule }) {
     scriptor:           isScribe    ? <Scriptor /> : null,
     'rob-ai-board':     isRobAiBoard ? <RobAiBoardPage /> : null,
     'belize-grid-watch': isStaffing  ? <BelizeGridWatch /> : null,
+    onboarding:         isOnboarding ? <OnboardingBoard /> : null,
     'qa-testing':        isQa        ? <QaTesting /> : null,
     'ai-bot-qc':         isAiBotQc   ? <AiBotQc /> : null,
   };
 
   if (!Object.values(moduleMap).some(Boolean)) return <NoDashboardAccess user={user} />;
 
-  const fallback = isOps ? <StatusBoard /> : isSupport ? <SupportCenter /> : isTech ? <TechCenter /> : isNewsletter ? <RingLeader /> : isScribe ? <Scriptor /> : isRobAiBoard ? <RobAiBoardPage /> : isBilling ? <MinuteAuditor /> : isStaffing ? <BelizeGridWatch /> : isQa ? <QaTesting /> : <StatusBoard />;
+  const fallback = isOps ? <StatusBoard /> : isSupport ? <SupportCenter /> : isTech ? <TechCenter /> : isNewsletter ? <RingLeader /> : isScribe ? <Scriptor /> : isRobAiBoard ? <RobAiBoardPage /> : isBilling ? <MinuteAuditor /> : isStaffing ? <BelizeGridWatch /> : isOnboarding ? <OnboardingBoard /> : isQa ? <QaTesting /> : <StatusBoard />;
 
   const isPortal = activeModule === 'app-portal' || activeModule === 'belize-grid-watch' || activeModule === 'nocharge-leaderboard';
 

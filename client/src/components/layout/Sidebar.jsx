@@ -22,6 +22,7 @@ const ALL_NAV_ITEMS = [
   { id: 'admin-dashboard',  icon: '🛡️', label: 'Admin Dashboard',                    roles: ['super_admin', 'call_center_ops', 'zendesk_auditor'], section: 'Analytics'      },
   { id: 'zendesk-auditor', icon: '🔎', label: 'The Farewell Reporter',              roles: ['super_admin', 'call_center_ops', 'zendesk_auditor'], section: 'Analytics'      },
   { id: 'minute-auditor',  icon: '💰', label: 'Minute Usage Auditor',                roles: ['super_admin', 'call_center_ops', 'billing'],  section: 'Billing'        },
+  { id: 'invoice-reconciliation', icon: '🧾', label: 'Invoice Reconciliation',       roles: ['super_admin', 'call_center_ops', 'billing'],  section: 'Billing'        },
   { id: 'salesperson-auditor', icon: '🧑‍💼', label: 'Salesperson Auditor',            roles: ['super_admin', 'call_center_ops', 'billing'],  section: 'Billing'        },
   { id: 'nocharge-leaderboard', icon: '🚫', label: 'No-Charge Leaderboard',           roles: ['super_admin', 'call_center_ops', 'billing'],  section: 'Billing'        },
   { id: 'overage-alerter', icon: '📈', label: 'Overage Alerter',                     roles: ['super_admin', 'call_center_ops', 'billing'],  section: 'Billing'        },
@@ -29,6 +30,7 @@ const ALL_NAV_ITEMS = [
   { id: 'scriptor',         icon: '🗿', label: 'The Rob-osetta Stone', roles: ['super_admin', 'scriptor'],            section: 'Tools'         },
   { id: 'rob-ai-board',     icon: '🤖', label: "Rob's AI Board",   roles: ['super_admin', 'rob_ai_board'],           section: 'Sales'         },
   { id: 'belize-grid-watch', icon: '⚡', label: 'Belize Grid Watch', roles: ['super_admin', 'staffing'],              section: 'Staffing'      },
+  { id: 'onboarding',        icon: '🧑‍💼', label: 'Onboarding', roles: ['super_admin', 'onboarding'], section: 'Recruiting' },
   { id: 'qa-testing',       icon: '🎧', label: 'AI Receptionist Testing', roles: ['super_admin', 'qa_admin', 'qa_tester', 'qa_leadership'], section: 'QA' },
   { id: 'ai-bot-qc',        icon: '🤖', label: 'AIRI QA', roles: ['super_admin', 'ai_bot_qc', 'ai_bot_qc_admin'], section: 'QA' },
 ];
@@ -45,6 +47,7 @@ const ROLE_LABELS = {
   scriptor:               'The Rob-osetta Stone',
   rob_ai_board:           "Rob's AI Board",
   staffing:               'Staffing',
+  onboarding:             'Onboarding',
   qa_admin:               'QA Coordinator',
   qa_tester:              'QA Tester',
   qa_leadership:          'QA Leadership',

@@ -73,6 +73,7 @@ Context for a designer working on this app. Everything below is grounded in the 
 | `admin-dashboard` | Admin Dashboard | `AdminDashboard.jsx` | Analytics | super_admin, call_center_ops, zendesk_auditor |
 | `zendesk-auditor` | The Farewell Reporter | `ZendeskAuditor.jsx` | Analytics | super_admin, call_center_ops, zendesk_auditor |
 | `minute-auditor` | Minute Usage Auditor | `MinuteAuditor.jsx` + `.css` | Billing | super_admin, call_center_ops, billing |
+| `invoice-reconciliation` | Invoice Reconciliation | `InvoiceReconciliation.jsx` + `.css` | Billing | super_admin, call_center_ops, billing |
 | `ring-leader` | The Ring Leader | `RingLeader.jsx` + `.css` | Newsletter | super_admin, newsletter_contributor |
 | `scriptor` | The Rob-osetta Stone | `Scriptor.jsx` | Tools | super_admin, scriptor |
 
