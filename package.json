@@ -23,12 +23,12 @@
     "express-session": "^1.19.0",
     "googleapis": "^191.0.0",
     "helmet": "^8.1.0",
-    "isomorphic-dompurify": "^4.10.0",
     "mssql": "^12.5.2",
     "multer": "^2.2.0",
     "passport": "^0.7.0",
     "passport-google-oauth20": "^2.0.0",
     "pdfkit": "^0.20.2",
+    "sanitize-html": "^2.18.2",
     "xlsx": "^0.18.5"
   },
   "devDependencies": {

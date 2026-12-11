@@ -1,6 +1,6 @@
 // Gmail MIME parsing + HTML sanitization helpers.
 
-const DOMPurify = require('isomorphic-dompurify');
+const sanitizeHtmlLib = require('sanitize-html');
 
 function decodeBase64Url(data) {
   if (!data) return '';
@@ -75,21 +75,33 @@ function extractBodies(message) {
   return out;
 }
 
-const SANITIZE_CONFIG = {
-  USE_PROFILES: { html: true },
-  FORBID_TAGS: ['script', 'style', 'iframe', 'object', 'embed', 'form', 'input', 'button'],
-  FORBID_ATTR: ['onerror', 'onclick', 'onload', 'onmouseover', 'onfocus', 'onblur', 'onchange', 'formaction'],
-  ADD_ATTR: ['target'],
-  WHOLE_DOCUMENT: false,
-  ALLOW_DATA_ATTR: false,
+const SANITIZE_OPTIONS = {
+  allowedTags: sanitizeHtmlLib.defaults.allowedTags.concat([
+    'img', 'h1', 'h2', 'h3', 'h4', 'h5', 'h6', 'span', 'div',
+    'table', 'thead', 'tbody', 'tfoot', 'tr', 'td', 'th',
+  ]).filter(t => t !== 'script' && t !== 'iframe'),
+  allowedAttributes: {
+    '*':   ['style', 'class', 'align', 'valign', 'bgcolor', 'border', 'cellpadding', 'cellspacing'],
+    a:     ['href', 'target', 'rel', 'name'],
+    img:   ['src', 'alt', 'title', 'width', 'height', 'style'],
+    table: ['width', 'height'],
+    td:    ['colspan', 'rowspan', 'width', 'height'],
+    th:    ['colspan', 'rowspan', 'width', 'height'],
+  },
+  allowedSchemes: ['http', 'https', 'mailto', 'tel', 'cid', 'data'],
+  allowedSchemesByTag: { img: ['http', 'https', 'cid', 'data'] },
+  disallowedTagsMode: 'discard',
+  transformTags: {
+    a: (tagName, attribs) => ({
+      tagName: 'a',
+      attribs: { ...attribs, target: '_blank', rel: 'noopener noreferrer' },
+    }),
+  },
 };
 
 function sanitizeHtml(html) {
   if (!html) return '';
-  // Force all links to open in a new tab so sandboxed iframe doesn't try to
-  // navigate parent (though sandbox attr prevents this anyway).
-  const withTargets = String(html).replace(/<a\s+/gi, '<a target="_blank" rel="noopener noreferrer" ');
-  return DOMPurify.sanitize(withTargets, SANITIZE_CONFIG);
+  return sanitizeHtmlLib(String(html), SANITIZE_OPTIONS);
 }
 
 function parseMessage(message, sharedMailboxEmail) {
