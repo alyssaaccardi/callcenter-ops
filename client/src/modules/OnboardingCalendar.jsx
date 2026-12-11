@@ -73,13 +73,23 @@ export default function OnboardingCalendar() {
 
   return (
     <div className="onboarding-calendar">
-      {health && (health.error || health.stub) && (
+      {health && health.error && (
         <div className="onboarding-calendar-banner" role="alert">
           <AlertTriangle size={14} />
           <div>
-            <strong>{health.calendarId ? 'Calendar in stub mode' : 'Calendar not configured'}</strong>
-            <div>{health.error || 'Google API client is not connected. Events in the list below come from the local database, not the real calendar.'}</div>
+            <strong>
+              {!health.calendarId ? 'Calendar not configured'
+                : !health.connected ? 'Calendar not connected'
+                : !health.writerAccess ? 'Shared mailbox is missing write access'
+                : 'Calendar check failed'}
+            </strong>
+            <div>{health.error}</div>
           </div>
+        </div>
+      )}
+      {health && health.connected && health.writerAccess && (
+        <div className="onboarding-calendar-ok" role="status">
+          <span>✓ Connected to <strong>{health.calendarName || health.calendarId}</strong> as <code>{health.accessRole}</code></span>
         </div>
       )}
 

@@ -1,20 +1,16 @@
-// Phase 1 stub for Google Calendar + Gmail.
-// Returns deterministic fake values and logs the full event shape that would
-// be sent to the real API. No network calls.
-// Replace with real googleapis calls in Phase 2 by implementing the same
-// exported functions; the event shape here is what the real impl should send.
+// Google Calendar wrapper. Uses the OAuth2 client stored by the Gmail connect
+// flow — the shared mailbox needs writer access on the onboarding calendar.
+// Reverts to a safe stub if the shared mailbox is not connected or the token
+// is missing the calendar scope.
 
 const crypto = require('crypto');
+const { google: googleApi } = require('googleapis');
+const gmail = require('./gmail');
 
 const CALENDAR_ID = process.env.ONBOARDING_CALENDAR_ID || null;
 const TIME_ZONE = 'America/New_York';
 const INTERVIEW_COLOR_ID = '9';
 const TRAINING_COLOR_ID = '10';
-
-function stubMeetCode() {
-  const raw = crypto.randomBytes(5).toString('hex');
-  return `${raw.slice(0, 3)}-${raw.slice(3, 7)}-${raw.slice(7, 10)}`;
-}
 
 function cleanTitle(parts) {
   return parts.filter(Boolean).map(s => String(s).trim()).filter(Boolean).join(' – ');
@@ -22,7 +18,6 @@ function cleanTitle(parts) {
 
 function buildInterviewEventShape({ candidate, start, end, attendees, notes, meetLink }) {
   return {
-    calendarId: CALENDAR_ID || '(ONBOARDING_CALENDAR_ID not set)',
     summary: cleanTitle(['Interview', candidate?.name, candidate?.position]),
     description: notes || '',
     start: { dateTime: start.toISOString(), timeZone: TIME_ZONE },
@@ -43,7 +38,6 @@ function buildInterviewEventShape({ candidate, start, end, attendees, notes, mee
 function buildTrainingEventShape({ session, attendeeEmails }) {
   const n = (attendeeEmails || []).length;
   return {
-    calendarId: CALENDAR_ID || '(ONBOARDING_CALENDAR_ID not set)',
     summary: `Training – ${session?.name || 'session'} (${n} attendee${n === 1 ? '' : 's'})`,
     description: session?.description || '',
     start: { dateTime: session?.start?.toISOString?.(), timeZone: TIME_ZONE },
@@ -60,45 +54,145 @@ function buildTrainingEventShape({ session, attendeeEmails }) {
   };
 }
 
+function isReady() {
+  if (!CALENDAR_ID) return false;
+  const status = gmail.getConnectionStatus();
+  return Boolean(status.connected);
+}
+
+function calendarClient() {
+  const oauth = gmail.getAuthorizedClient();
+  return googleApi.calendar({ version: 'v3', auth: oauth });
+}
+
+function describeError(error) {
+  const status = error.code || error.response?.status;
+  const details = error.response?.data?.error;
+  const message = details?.message || error.message || 'Unknown Calendar API error';
+  const reason = details?.errors?.[0]?.reason || '';
+  if (status === 403 && (reason === 'forbidden' || reason === 'rateLimitExceeded')) {
+    return `Calendar API rejected the request (403): ${message}. Verify the shared mailbox has "Make changes to events" on the onboarding calendar.`;
+  }
+  if (status === 401 || reason === 'authError' || message.includes('invalid_grant')) {
+    return 'Shared mailbox token is missing the Calendar scope. Click Disconnect in the Inbox tab then Connect again to grant it.';
+  }
+  return `${status ? `${status} ` : ''}${message}`;
+}
+
 async function createInterviewEvent(options) {
-  const eventId = `stub_evt_${crypto.randomBytes(8).toString('hex')}`;
-  const meetLink = `https://meet.google.com/stub-${stubMeetCode()}`;
-  const event = buildInterviewEventShape({ ...options, meetLink });
-  console.log('[onboarding/google:stub] createInterviewEvent', { eventId, meetLink, event });
-  return { eventId, meetLink };
+  if (!isReady()) {
+    const eventId = `stub_evt_${crypto.randomBytes(8).toString('hex')}`;
+    const meetLink = `https://meet.google.com/stub-xxx-xxxx`;
+    console.warn('[onboarding/google] not ready, returning stub values', { reason: 'not_ready' });
+    return { eventId, meetLink, stub: true };
+  }
+  const shape = buildInterviewEventShape({ ...options, meetLink: undefined });
+  const calendar = calendarClient();
+  try {
+    const { data } = await calendar.events.insert({
+      calendarId: CALENDAR_ID,
+      conferenceDataVersion: 1,
+      sendUpdates: 'all',
+      requestBody: {
+        ...shape,
+        conferenceData: {
+          createRequest: {
+            requestId: crypto.randomUUID(),
+            conferenceSolutionKey: { type: 'hangoutsMeet' },
+          },
+        },
+      },
+    });
+    const meetLink = data.conferenceData?.entryPoints?.find(e => e.entryPointType === 'video')?.uri
+      || data.hangoutLink
+      || null;
+    return { eventId: data.id, meetLink };
+  } catch (error) {
+    throw new Error(describeError(error));
+  }
 }
 
 async function updateInterviewEvent(eventId, options) {
-  const event = buildInterviewEventShape({ ...options, meetLink: options.meetLink });
-  console.log('[onboarding/google:stub] updateInterviewEvent', { eventId, event });
-  return { eventId };
+  if (!isReady()) {
+    console.warn('[onboarding/google] updateInterviewEvent skipped, not ready');
+    return { eventId };
+  }
+  const shape = buildInterviewEventShape({ ...options });
+  const calendar = calendarClient();
+  try {
+    await calendar.events.patch({
+      calendarId: CALENDAR_ID,
+      eventId,
+      sendUpdates: 'all',
+      requestBody: {
+        summary: shape.summary,
+        description: shape.description,
+        start: shape.start,
+        end: shape.end,
+        colorId: shape.colorId,
+        extendedProperties: shape.extendedProperties,
+        attendees: shape.attendees,
+      },
+    });
+    return { eventId };
+  } catch (error) {
+    throw new Error(describeError(error));
+  }
 }
 
 async function cancelInterviewEvent(eventId) {
-  console.log('[onboarding/google:stub] cancelInterviewEvent', {
-    eventId,
-    calendarId: CALENDAR_ID || '(ONBOARDING_CALENDAR_ID not set)',
-  });
-  return { ok: true };
+  if (!isReady()) {
+    console.warn('[onboarding/google] cancelInterviewEvent skipped, not ready');
+    return { ok: true };
+  }
+  const calendar = calendarClient();
+  try {
+    await calendar.events.delete({
+      calendarId: CALENDAR_ID,
+      eventId,
+      sendUpdates: 'all',
+    });
+    return { ok: true };
+  } catch (error) {
+    if (error.code === 410 || error.response?.status === 410) return { ok: true, alreadyGone: true };
+    throw new Error(describeError(error));
+  }
 }
 
 async function createTrainingEvent(options) {
-  const eventId = `stub_evt_${crypto.randomBytes(8).toString('hex')}`;
-  const meetLink = `https://meet.google.com/stub-${stubMeetCode()}`;
-  const event = buildTrainingEventShape(options);
-  console.log('[onboarding/google:stub] createTrainingEvent', { eventId, meetLink, event });
-  return { eventId, meetLink };
+  if (!isReady()) {
+    return { eventId: `stub_evt_${crypto.randomBytes(8).toString('hex')}`, meetLink: null, stub: true };
+  }
+  const shape = buildTrainingEventShape(options);
+  const calendar = calendarClient();
+  try {
+    const { data } = await calendar.events.insert({
+      calendarId: CALENDAR_ID,
+      conferenceDataVersion: 1,
+      sendUpdates: 'all',
+      requestBody: {
+        ...shape,
+        guestsCanSeeOtherGuests: false,
+        conferenceData: {
+          createRequest: {
+            requestId: crypto.randomUUID(),
+            conferenceSolutionKey: { type: 'hangoutsMeet' },
+          },
+        },
+      },
+    });
+    const meetLink = data.conferenceData?.entryPoints?.find(e => e.entryPointType === 'video')?.uri
+      || data.hangoutLink
+      || null;
+    return { eventId: data.id, meetLink };
+  } catch (error) {
+    throw new Error(describeError(error));
+  }
 }
 
-async function sendEmail(options) {
-  const messageId = `stub_msg_${crypto.randomBytes(8).toString('hex')}`;
-  console.log('[onboarding/google:stub] sendEmail', {
-    messageId,
-    to: options.to,
-    subject: options.subject,
-    bodyPreview: String(options.body || '').slice(0, 120),
-  });
-  return { messageId };
+// sendEmail still uses Gmail API; delegated to gmail service for consistency
+async function sendEmail(_options) {
+  throw new Error('sendEmail should go through gmail.sendReply/sendCompose. google.sendEmail removed.');
 }
 
 async function checkCalendarAccess() {
@@ -109,17 +203,68 @@ async function checkCalendarAccess() {
       writerAccess: null,
       timeZone: TIME_ZONE,
       error: 'ONBOARDING_CALENDAR_ID is not set in the environment',
-      stub: true,
+      stub: false,
     };
   }
-  return {
-    connected: false,
-    calendarId: CALENDAR_ID,
-    writerAccess: null,
-    timeZone: TIME_ZONE,
-    error: 'Google API client is in stub mode — configure OAuth creds to verify writer access',
-    stub: true,
-  };
+  const status = gmail.getConnectionStatus();
+  if (!status.connected) {
+    return {
+      connected: false,
+      calendarId: CALENDAR_ID,
+      writerAccess: null,
+      timeZone: TIME_ZONE,
+      error: 'Shared mailbox is not connected. Connect it in the Inbox tab first.',
+      stub: false,
+    };
+  }
+  const calendar = calendarClient();
+  try {
+    const { data } = await calendar.calendarList.get({ calendarId: CALENDAR_ID });
+    const writerAccess = ['writer', 'owner'].includes(data.accessRole);
+    return {
+      connected: true,
+      calendarId: CALENDAR_ID,
+      calendarName: data.summary,
+      accessRole: data.accessRole,
+      writerAccess,
+      timeZone: TIME_ZONE,
+      error: writerAccess
+        ? null
+        : `Shared mailbox has "${data.accessRole}" access but needs "writer" (Make changes to events) on the onboarding calendar.`,
+      stub: false,
+    };
+  } catch (error) {
+    const details = error.response?.data?.error;
+    const code = error.code || error.response?.status;
+    if (code === 404) {
+      return {
+        connected: false,
+        calendarId: CALENDAR_ID,
+        writerAccess: false,
+        timeZone: TIME_ZONE,
+        error: `Calendar not found or not shared with ${status.email}. Share it from Google Calendar → Settings → Share with specific people, then grant "Make changes to events".`,
+        stub: false,
+      };
+    }
+    if (code === 403 || details?.errors?.[0]?.reason === 'insufficientPermissions') {
+      return {
+        connected: false,
+        calendarId: CALENDAR_ID,
+        writerAccess: false,
+        timeZone: TIME_ZONE,
+        error: 'Token is missing the Calendar scope. Click Disconnect in the Inbox tab then Connect again to grant it.',
+        stub: false,
+      };
+    }
+    return {
+      connected: false,
+      calendarId: CALENDAR_ID,
+      writerAccess: false,
+      timeZone: TIME_ZONE,
+      error: describeError(error),
+      stub: false,
+    };
+  }
 }
 
 module.exports = {
@@ -135,5 +280,5 @@ module.exports = {
   TIME_ZONE,
   INTERVIEW_COLOR_ID,
   TRAINING_COLOR_ID,
-  isStub: true,
+  get isStub() { return !isReady(); },
 };

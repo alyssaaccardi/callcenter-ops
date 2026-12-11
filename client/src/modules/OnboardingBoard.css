@@ -179,6 +179,8 @@
 .onboarding-calendar { display: block; }
 .onboarding-calendar-banner { display: flex; gap: 10px; margin-bottom: 14px; padding: 11px 14px; border: 1px solid var(--warn-200, #f1c27e); border-radius: var(--r-md); background: var(--warn-050, #fff7e6); color: var(--warn-800, #7a4a00); font-size: 12px; }
 .onboarding-calendar-banner strong { display: block; margin-bottom: 2px; font-size: 13px; }
+.onboarding-calendar-ok { display: flex; align-items: center; gap: 8px; margin-bottom: 14px; padding: 8px 14px; border: 1px solid var(--ok-200, #8bd7a3); border-radius: var(--r-md); background: var(--ok-050, #e6f7ea); color: var(--ok-800, #0a5d2a); font-size: 12px; }
+.onboarding-calendar-ok code { padding: 1px 6px; border-radius: 3px; background: rgba(0,0,0,.06); font: 500 10px var(--font-mono); }
 
 .onboarding-calendar-layout { display: grid; grid-template-columns: minmax(0, 1fr) 320px; gap: 18px; align-items: start; }
 .onboarding-calendar-embed { height: 640px; border: 1px solid var(--border); border-radius: var(--r-lg); overflow: hidden; background: var(--surface); }
