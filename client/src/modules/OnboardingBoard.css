@@ -367,6 +367,12 @@
 .ccm-attach-row input { margin: 0; }
 .ccm-attach-name { flex: 1; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
 .ccm-attach-meta { color: var(--text-muted); font: 500 10px var(--font-mono); }
+.ccm-duplicate { display: grid; place-items: center; gap: 10px; padding: 18px 0; text-align: center; }
+.ccm-duplicate h3 { margin: 0; font-size: 17px; color: var(--text-strong); }
+.ccm-duplicate p { margin: 0; font-size: 12.5px; color: var(--text); max-width: 440px; }
+.ccm-duplicate p.ccm-muted { color: var(--text-muted); }
+.ccm-duplicate em { font-style: normal; color: var(--royal-700); font-weight: 600; }
+.ccm-duplicate footer { display: flex; justify-content: flex-end; gap: 9px; margin-top: 10px; width: 100%; }
 
 @media (max-width: 1050px) {
   .onboarding-calendar-layout { grid-template-columns: 1fr; }

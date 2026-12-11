@@ -815,6 +815,57 @@ router.post('/inbox/threads/:id/read', async (req, res) => {
   }
 });
 
+function normalizePhone(raw) {
+  const digits = String(raw || '').replace(/\D/g, '');
+  return digits.length >= 10 ? digits.slice(-10) : '';
+}
+
+function findDuplicateCandidate({ email, phone }) {
+  const normalizedEmail = String(email || '').trim().toLowerCase();
+  const normalizedPhone = normalizePhone(phone);
+  if (normalizedEmail) {
+    const byEmail = db.prepare(
+      'SELECT id, name, email, phone, stage, resume_s3_key FROM candidates WHERE LOWER(email) = ? LIMIT 1',
+    ).get(normalizedEmail);
+    if (byEmail) return { ...byEmail, matchedOn: 'email' };
+  }
+  if (normalizedPhone) {
+    const byPhone = db.prepare(`
+      SELECT id, name, email, phone, stage, resume_s3_key FROM candidates
+      WHERE phone IS NOT NULL AND REPLACE(REPLACE(REPLACE(REPLACE(REPLACE(phone, '-', ''), ' ', ''), '(', ''), ')', ''), '+', '') LIKE ?
+      LIMIT 1
+    `).get(`%${normalizedPhone}`);
+    if (byPhone) return { ...byPhone, matchedOn: 'phone' };
+  }
+  return null;
+}
+
+async function uploadResumeFor(candidateId, resume) {
+  if (!resume?.messageId || !resume?.attachmentId) return { uploaded: false };
+  if (!resumeStorage.isConfigured()) {
+    return {
+      uploaded: false,
+      error: 'Resume storage is not configured (IDRIVE_E2_* env vars missing).',
+    };
+  }
+  try {
+    const { buffer } = await gmail.getAttachment({
+      messageId: resume.messageId,
+      attachmentId: resume.attachmentId,
+    });
+    const upload = await resumeStorage.uploadResume({
+      candidateId,
+      filename: resume.filename || 'resume',
+      buffer,
+      mimeType: resume.mimeType || 'application/octet-stream',
+    });
+    return { uploaded: true, key: upload.key };
+  } catch (error) {
+    console.error('[onboarding] resume upload failed:', error.message);
+    return { uploaded: false, error: error.message || 'Resume upload failed' };
+  }
+}
+
 router.post('/inbox/threads/:id/parse-for-candidate', async (req, res) => {
   const threadId = String(req.params.id);
   const thread = gmail.getThreadFromCache(threadId);
@@ -856,7 +907,18 @@ router.post('/inbox/threads/:id/create-candidate', async (req, res) => {
 
   const user = actor(req);
 
-  // Create candidate first so we have the ID for the resume key
+  // Dedup by normalized email or phone (last 10 digits)
+  const duplicate = findDuplicateCandidate({ email, phone });
+  if (duplicate) {
+    return res.status(409).json({
+      error: `${duplicate.name} is already in the pipeline (matched on ${duplicate.matchedOn}).`,
+      code: 'duplicate_candidate',
+      existing: duplicate,
+      linkEndpoint: `/api/onboarding/inbox/threads/${encodeURIComponent(threadId)}/link-to-candidate`,
+    });
+  }
+
+  // Create candidate
   let candidateId;
   try {
     const create = db.transaction(() => {
@@ -882,34 +944,11 @@ router.post('/inbox/threads/:id/create-candidate', async (req, res) => {
     return res.status(500).json({ error: 'Could not create candidate record.' });
   }
 
-  // Upload resume if the UI picked one
-  let resumeKey = null;
-  let resumeError = null;
-  if (resume?.messageId && resume?.attachmentId) {
-    try {
-      if (!resumeStorage.isConfigured()) {
-        resumeError = 'Resume storage is not configured (IDRIVE_E2_* env vars missing). Candidate was created without a resume.';
-      } else {
-        const { buffer } = await gmail.getAttachment({
-          messageId: resume.messageId,
-          attachmentId: resume.attachmentId,
-        });
-        const upload = await resumeStorage.uploadResume({
-          candidateId,
-          filename: resume.filename || 'resume',
-          buffer,
-          mimeType: resume.mimeType || 'application/octet-stream',
-        });
-        resumeKey = upload.key;
-        db.prepare('UPDATE candidates SET resume_s3_key = ? WHERE id = ?').run(resumeKey, candidateId);
-      }
-    } catch (error) {
-      console.error('[onboarding] resume upload failed:', error.message);
-      resumeError = error.message || 'Resume upload failed';
-    }
+  const resumeResult = await uploadResumeFor(candidateId, resume);
+  if (resumeResult.key) {
+    db.prepare('UPDATE candidates SET resume_s3_key = ? WHERE id = ?').run(resumeResult.key, candidateId);
   }
 
-  // Link thread to the candidate
   try {
     db.prepare('UPDATE email_threads SET candidate_id = ? WHERE thread_id = ?').run(candidateId, threadId);
   } catch (error) {
@@ -921,15 +960,59 @@ router.post('/inbox/threads/:id/create-candidate', async (req, res) => {
     email,
     source: 'inbox',
     thread_id: threadId,
-    resume_uploaded: Boolean(resumeKey),
-    resume_error: resumeError,
+    resume_uploaded: resumeResult.uploaded,
+    resume_error: resumeResult.error,
   });
   broadcast({ type: 'refresh' });
 
   res.status(201).json({
     candidateId,
-    resumeUploaded: Boolean(resumeKey),
-    resumeError,
+    resumeUploaded: resumeResult.uploaded,
+    resumeError: resumeResult.error,
+  });
+});
+
+router.post('/inbox/threads/:id/link-to-candidate', async (req, res) => {
+  const threadId = String(req.params.id);
+  const { candidateId: rawCandidateId, resume } = req.body || {};
+  const candidateId = Number(rawCandidateId);
+  if (!Number.isInteger(candidateId)) return res.status(400).json({ error: 'candidateId required' });
+
+  const candidate = db.prepare('SELECT id, name, resume_s3_key FROM candidates WHERE id = ?').get(candidateId);
+  if (!candidate) return res.status(404).json({ error: 'Candidate not found' });
+  const thread = gmail.getThreadFromCache(threadId);
+  if (!thread) return res.status(404).json({ error: 'Thread not found' });
+  if (thread.candidateId && thread.candidateId !== candidateId) {
+    return res.status(409).json({ error: 'Thread already linked to a different candidate.', existingCandidateId: thread.candidateId });
+  }
+
+  const user = actor(req);
+
+  // Upload resume (keeps existing resume; new upload replaces resume_s3_key)
+  const resumeResult = await uploadResumeFor(candidateId, resume);
+  if (resumeResult.key) {
+    db.prepare('UPDATE candidates SET resume_s3_key = ? WHERE id = ?').run(resumeResult.key, candidateId);
+  }
+
+  try {
+    db.prepare('UPDATE email_threads SET candidate_id = ? WHERE thread_id = ?').run(candidateId, threadId);
+  } catch (error) {
+    console.error('[onboarding] link thread failed:', error.message);
+  }
+
+  recordActivity(user, 'candidate_reapplied', 'candidate', candidateId, {
+    name: candidate.name,
+    thread_id: threadId,
+    resume_uploaded: resumeResult.uploaded,
+    resume_error: resumeResult.error,
+  });
+  broadcast({ type: 'refresh' });
+
+  res.json({
+    candidateId,
+    linked: true,
+    resumeUploaded: resumeResult.uploaded,
+    resumeError: resumeResult.error,
   });
 });
 

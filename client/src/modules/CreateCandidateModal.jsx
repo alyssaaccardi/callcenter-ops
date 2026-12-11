@@ -1,5 +1,5 @@
 import { useCallback, useEffect, useState } from 'react';
-import { X, UserPlus, Loader2, Sparkles, FileText, AlertTriangle } from 'lucide-react';
+import { X, UserPlus, Loader2, Sparkles, FileText, AlertTriangle, UserCheck } from 'lucide-react';
 import api from '../api';
 
 function formatSize(bytes) {
@@ -27,6 +27,7 @@ export default function CreateCandidateModal({ threadId, onClose, onCreated }) {
   const [positionId, setPositionId] = useState('');
   const [selectedAttachment, setSelectedAttachment] = useState(null);
   const [error, setError] = useState('');
+  const [duplicate, setDuplicate] = useState(null); // existing candidate info when server returns 409
 
   const loadBoardMeta = useCallback(async () => {
     try {
@@ -74,38 +75,55 @@ export default function CreateCandidateModal({ threadId, onClose, onCreated }) {
     if (filteredPositions.length === 1 && !positionId) setPositionId(String(filteredPositions[0].id));
   }, [filteredPositions, positionId]);
 
+  function buildResumePayload() {
+    if (!selectedAttachment) return null;
+    const [messageId, attachmentId] = selectedAttachment.split(':');
+    const att = attachments.find(a => a.messageId === messageId && a.attachmentId === attachmentId);
+    if (!att) return null;
+    return { messageId, attachmentId, filename: att.filename, mimeType: att.mimeType };
+  }
+
   async function onSubmit() {
     if (!draft.name.trim()) { setError('Name is required'); return; }
     if (!trackId || !positionId) { setError('Pick a track and position'); return; }
     setError('');
+    setDuplicate(null);
     setPhase('saving');
     try {
-      let resume = null;
-      if (selectedAttachment) {
-        const [messageId, attachmentId] = selectedAttachment.split(':');
-        const att = attachments.find(a => a.messageId === messageId && a.attachmentId === attachmentId);
-        if (att) {
-          resume = {
-            messageId,
-            attachmentId,
-            filename: att.filename,
-            mimeType: att.mimeType,
-          };
-        }
-      }
       const { data } = await api.post(`/api/onboarding/inbox/threads/${encodeURIComponent(threadId)}/create-candidate`, {
         name: draft.name.trim(),
         email: draft.email.trim(),
         phone: draft.phone.trim(),
         trackId: Number(trackId),
         positionId: Number(positionId),
-        resume,
+        resume: buildResumePayload(),
       });
       onCreated?.(data);
     } catch (requestError) {
-      const msg = requestError.response?.data?.error || 'Could not create candidate.';
-      setError(msg);
-      setPhase('review');
+      const data = requestError.response?.data;
+      if (data?.code === 'duplicate_candidate' && data.existing) {
+        setDuplicate(data.existing);
+        setPhase('duplicate');
+      } else {
+        setError(data?.error || 'Could not create candidate.');
+        setPhase('review');
+      }
+    }
+  }
+
+  async function onLinkToExisting() {
+    if (!duplicate) return;
+    setError('');
+    setPhase('saving');
+    try {
+      const { data } = await api.post(`/api/onboarding/inbox/threads/${encodeURIComponent(threadId)}/link-to-candidate`, {
+        candidateId: duplicate.id,
+        resume: buildResumePayload(),
+      });
+      onCreated?.({ ...data, reapplied: true, existing: duplicate });
+    } catch (requestError) {
+      setError(requestError.response?.data?.error || 'Could not link thread.');
+      setPhase('duplicate');
     }
   }
 
@@ -134,7 +152,30 @@ export default function CreateCandidateModal({ threadId, onClose, onCreated }) {
           </div>
         )}
 
-        {phase !== 'parsing' && (
+        {phase === 'duplicate' && duplicate && (
+          <div className="ccm-duplicate">
+            <UserCheck size={28} />
+            <h3>Already in pipeline</h3>
+            <p>
+              <strong>{duplicate.name}</strong> is already a candidate (matched on {duplicate.matchedOn}, currently in <em>{duplicate.stage}</em>).
+            </p>
+            <p className="ccm-muted">
+              Link this thread to their record{selectedAttachment ? ' and attach the selected resume' : ''}?
+              Nothing in their existing record is deleted — the resume (if any) replaces the resume_s3_key but the old file stays in storage.
+            </p>
+            {error && <div className="interview-modal-alert"><AlertTriangle size={14} /> {error}</div>}
+            <footer>
+              <button type="button" className="onboarding-cancel" onClick={() => { setDuplicate(null); setPhase('review'); }}>
+                Back
+              </button>
+              <button type="button" className="onboarding-add" onClick={onLinkToExisting}>
+                <UserCheck size={14} /> Link to {duplicate.name}
+              </button>
+            </footer>
+          </div>
+        )}
+
+        {phase !== 'parsing' && phase !== 'duplicate' && (
           <>
             {parsedMeta && (
               <div className="ccm-source">
