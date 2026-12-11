@@ -2,6 +2,7 @@ import { useCallback, useEffect, useMemo, useRef, useState } from 'react';
 import {
   Inbox, Mail, AlertTriangle, CheckCircle2, RefreshCw, Link2, Unlink, Settings,
   Archive, Send, MailOpen, MailMinus, X, UserPlus, User as UserIcon, Paperclip, CheckSquare,
+  FileText,
 } from 'lucide-react';
 import api from '../api';
 import { useAuth } from '../context/AuthContext';
@@ -93,6 +94,8 @@ export default function OnboardingInbox() {
   const [replySending, setReplySending] = useState(false);
   const [debugOpen, setDebugOpen] = useState(false);
   const [createCandidateOpen, setCreateCandidateOpen] = useState(false);
+  const [templates, setTemplates] = useState([]);
+  const [templatesOpen, setTemplatesOpen] = useState(false);
   const streamRef = useRef(null);
 
   const loadStatus = useCallback(async () => {
@@ -242,6 +245,28 @@ export default function OnboardingInbox() {
       setError(requestError.response?.data?.error || 'Action failed.');
     } finally {
       setBusy(false);
+    }
+  }
+
+  async function loadTemplates() {
+    if (templates.length) return;
+    try {
+      const { data } = await api.get('/api/onboarding/templates');
+      setTemplates(data.templates || []);
+    } catch (_) {}
+  }
+
+  async function onInsertTemplate(templateId) {
+    try {
+      const payload = thread?.candidateId ? { candidateId: thread.candidateId } : {};
+      const { data } = await api.post(`/api/onboarding/templates/${templateId}/preview`, payload);
+      setReplyBody(data.body || '');
+      setTemplatesOpen(false);
+      if ((data.missing || []).length > 0) {
+        setError(`Template inserted but missing fields: ${data.missing.join(', ')}. Fill those in before sending.`);
+      }
+    } catch (requestError) {
+      setError(requestError.response?.data?.error || 'Could not load template.');
     }
   }
 
@@ -553,10 +578,37 @@ export default function OnboardingInbox() {
                     placeholder="Type your reply…"
                   />
                   <div className="ib-compose-actions">
+                    <div className="ib-template-wrap">
+                      <button
+                        type="button"
+                        className="ib-secondary-btn"
+                        onClick={() => { setTemplatesOpen(v => !v); void loadTemplates(); }}
+                        disabled={replySending}
+                      >
+                        <FileText size={13} /> Insert template
+                      </button>
+                      {templatesOpen && (
+                        <div className="ib-template-menu" onClick={e => e.stopPropagation()}>
+                          <div className="ib-template-menu-head">Pick a template</div>
+                          {templates.length === 0 && <div className="ib-muted" style={{ padding: '10px 12px', fontSize: 11 }}>Loading…</div>}
+                          {templates.map(t => (
+                            <button
+                              key={t.id}
+                              type="button"
+                              className="ib-template-item"
+                              onClick={() => onInsertTemplate(t.id)}
+                            >
+                              <strong>{t.key}</strong>
+                              <span className="ib-muted">{t.subject?.slice(0, 50) || '(no subject)'}</span>
+                            </button>
+                          ))}
+                        </div>
+                      )}
+                    </div>
                     <button
                       type="button"
                       className="ib-secondary-btn"
-                      onClick={() => { setReplyOpen(false); setReplyBody(''); }}
+                      onClick={() => { setReplyOpen(false); setReplyBody(''); setTemplatesOpen(false); }}
                       disabled={replySending}
                     >
                       Discard

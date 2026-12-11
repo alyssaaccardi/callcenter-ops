@@ -11,6 +11,7 @@ import MergeCandidateModal from './MergeCandidateModal';
 import LogCallModal from './LogCallModal';
 import FollowUpModal from './FollowUpModal';
 import SeparationModal from './SeparationModal';
+import StageTriggerEmailModal from './StageTriggerEmailModal';
 import OnboardingPeople from './OnboardingPeople';
 import OnboardingTemplates from './OnboardingTemplates';
 import { Users as UsersIcon, Settings as SettingsIcon } from 'lucide-react';
@@ -56,6 +57,8 @@ export default function OnboardingBoard() {
   const [logCallTarget, setLogCallTarget] = useState(null);
   const [followUpTarget, setFollowUpTarget] = useState(null);
   const [separationTarget, setSeparationTarget] = useState(null);
+  const [stageTriggerTarget, setStageTriggerTarget] = useState(null); // { candidate, triggerKey, headline }
+  const [triggers, setTriggers] = useState({});
   const [view, setView] = useState('board');
   const [boardFilter, setBoardFilter] = useState('all');
   // { candidate, interview?: existing when rescheduling }
@@ -71,6 +74,19 @@ export default function OnboardingBoard() {
       setLoading(false);
     }
   }, []);
+
+  const loadTriggers = useCallback(async () => {
+    try {
+      const { data } = await api.get('/api/onboarding/triggers');
+      const map = {};
+      for (const t of data.triggers || []) map[t.trigger_key] = t;
+      setTriggers(map);
+    } catch (_) {}
+  }, []);
+
+  useEffect(() => {
+    void loadTriggers();
+  }, [loadTriggers]);
 
   useEffect(() => {
     const initialLoad = window.setTimeout(() => { void loadBoard(); }, 0);
@@ -137,6 +153,46 @@ export default function OnboardingBoard() {
     }
   }
 
+  function triggerForStageChange(fromStage, toStage) {
+    if (toStage === 'Rejected') {
+      const postInterviewStages = ['Interview Set', 'Interview Passed', 'Training Scheduled', 'Training Completed'];
+      return postInterviewStages.includes(fromStage) ? 'stage_rejected_post_interview' : 'stage_rejected_pre_interview';
+    }
+    if (toStage === 'No-Show')            return 'stage_no_show';
+    if (toStage === 'Training Scheduled') return 'stage_training_scheduled';
+    if (toStage === 'Hired')              return 'stage_hired';
+    return null;
+  }
+
+  async function maybeFireStageTrigger(candidate, fromStage, toStage, headline) {
+    const triggerKey = triggerForStageChange(fromStage, toStage);
+    if (!triggerKey) return;
+    const trigger = triggers[triggerKey];
+    if (!trigger || trigger.send_mode === 'off') return;
+    if (trigger.send_mode === 'auto') {
+      // Fire-and-forget; fetch preview to get rendered content, then send
+      try {
+        const { data } = await api.get(
+          `/api/onboarding/candidates/${candidate.id}/trigger-preview`,
+          { params: { trigger: triggerKey } },
+        );
+        if ((data.missing || []).length === 0 && data.to) {
+          await api.post(`/api/onboarding/candidates/${candidate.id}/send-trigger`, {
+            triggerKey,
+            to: data.to,
+            subject: data.subject,
+            body: data.body,
+          });
+        }
+      } catch (err) {
+        console.warn('[stage-trigger auto-send failed]', err?.response?.data?.error || err?.message);
+      }
+      return;
+    }
+    // confirm
+    setStageTriggerTarget({ candidate, triggerKey, headline });
+  }
+
   async function moveCandidate(candidate, stage) {
     setError('');
     if (stage === candidate.stage) return;
@@ -152,9 +208,12 @@ export default function OnboardingBoard() {
       setRejectionTarget({ candidate });
       return;
     }
+    const fromStage = candidate.stage;
     try {
       await api.patch(`/api/onboarding/candidates/${candidate.id}/stage`, { stage });
       await loadBoard();
+      // After a successful stage change, fire any stage trigger
+      await maybeFireStageTrigger(candidate, fromStage, stage);
     } catch (requestError) {
       const data = requestError.response?.data;
       if (data?.code === 'needs_outcome_modal') { setOutcomeTarget({ candidate, interview: candidate.interview || null }); return; }
@@ -481,7 +540,17 @@ export default function OnboardingBoard() {
           candidate={outcomeTarget.candidate}
           interview={outcomeTarget.interview}
           onClose={() => setOutcomeTarget(null)}
-          onDone={() => { setOutcomeTarget(null); void loadBoard(); }}
+          onDone={async (outcome) => {
+            const target = outcomeTarget;
+            setOutcomeTarget(null);
+            await loadBoard();
+            // Recorded outcome drives the trigger: no_show or not_a_fit
+            if (outcome === 'no_show') {
+              await maybeFireStageTrigger(target.candidate, 'Interview Set', 'No-Show', 'NO-SHOW FOLLOW-UP');
+            } else if (outcome === 'not_a_fit') {
+              await maybeFireStageTrigger(target.candidate, 'Interview Set', 'Rejected', 'POST-INTERVIEW REJECTION');
+            }
+          }}
         />
       )}
 
@@ -489,7 +558,12 @@ export default function OnboardingBoard() {
         <RejectionModal
           candidate={rejectionTarget.candidate}
           onClose={() => setRejectionTarget(null)}
-          onDone={() => { setRejectionTarget(null); void loadBoard(); }}
+          onDone={async () => {
+            const target = rejectionTarget;
+            setRejectionTarget(null);
+            await loadBoard();
+            await maybeFireStageTrigger(target.candidate, target.candidate.stage, 'Rejected', 'REJECTION EMAIL');
+          }}
         />
       )}
 
@@ -514,6 +588,16 @@ export default function OnboardingBoard() {
           candidate={followUpTarget}
           onClose={() => setFollowUpTarget(null)}
           onDone={() => { setFollowUpTarget(null); void loadBoard(); }}
+        />
+      )}
+
+      {stageTriggerTarget && (
+        <StageTriggerEmailModal
+          candidate={stageTriggerTarget.candidate}
+          triggerKey={stageTriggerTarget.triggerKey}
+          headline={stageTriggerTarget.headline}
+          onClose={() => setStageTriggerTarget(null)}
+          onSent={() => { setStageTriggerTarget(null); void loadBoard(); }}
         />
       )}
 

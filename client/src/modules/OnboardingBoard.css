@@ -323,7 +323,14 @@
 .ib-compose-head { display: flex; flex-direction: column; gap: 4px; padding-bottom: 10px; border-bottom: 1px solid var(--border); margin-bottom: 10px; font-size: 12px; color: var(--text); }
 .ib-compose textarea { width: 100%; padding: 10px; border: 1px solid var(--border); border-radius: var(--r-sm); background: var(--surface); color: var(--text); font: inherit; font-size: 13px; resize: vertical; min-height: 140px; }
 .ib-compose textarea:focus { outline: 2px solid var(--royal-100); outline-offset: -1px; }
-.ib-compose-actions { display: flex; justify-content: flex-end; gap: 7px; margin-top: 10px; }
+.ib-compose-actions { display: flex; justify-content: flex-end; gap: 7px; margin-top: 10px; position: relative; }
+.ib-template-wrap { position: relative; margin-right: auto; }
+.ib-template-menu { position: absolute; bottom: calc(100% + 6px); left: 0; z-index: 10; width: 340px; max-height: 320px; overflow-y: auto; border: 1px solid var(--border); border-radius: var(--r-md); background: var(--surface); box-shadow: var(--elev-4); }
+.ib-template-menu-head { padding: 9px 12px; border-bottom: 1px solid var(--border); font: 700 10.5px var(--font-mono); text-transform: uppercase; letter-spacing: .06em; color: var(--text-muted); }
+.ib-template-item { display: flex; flex-direction: column; gap: 2px; padding: 9px 12px; border: 0; border-bottom: 1px solid var(--border); background: transparent; text-align: left; cursor: pointer; width: 100%; color: var(--text); font-size: 12.5px; }
+.ib-template-item:hover { background: var(--surface-sunken); }
+.ib-template-item strong { font-weight: 650; }
+.ib-template-item .ib-muted { font-size: 11px; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; display: block; }
 
 /* Buttons */
 .ib-primary-btn { display: inline-flex; align-items: center; justify-content: center; gap: 6px; padding: 7px 14px; border: 0; border-radius: var(--r-sm); background: var(--royal-600); color: white; font: 600 12px var(--font-sans); cursor: pointer; }

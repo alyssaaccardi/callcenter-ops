@@ -35,7 +35,7 @@ export default function OutcomeModal({ candidate, interview, onClose, onDone }) 
         rejectionNotes: outcome === 'not_a_fit' ? rejectionNotes : undefined,
         notes,
       });
-      onDone?.();
+      onDone?.(outcome);
     } catch (requestError) {
       setError(requestError.response?.data?.error || 'Could not record outcome.');
     } finally {

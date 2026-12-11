@@ -875,6 +875,78 @@ router.get('/triggers', (req, res) => {
   res.json({ triggers: templates.listTriggers() });
 });
 
+router.get('/candidates/:id/trigger-preview', (req, res) => {
+  const candidateId = Number(req.params.id);
+  const triggerKey = String(req.query.trigger || '');
+  if (!Number.isInteger(candidateId)) return res.status(400).json({ error: 'Invalid candidate id' });
+  if (!triggerKey) return res.status(400).json({ error: 'trigger query param required' });
+  const trigger = templates.getTrigger(triggerKey);
+  if (!trigger) return res.status(404).json({ error: 'Trigger not found' });
+  const candidate = fetchCandidate(candidateId);
+  if (!candidate) return res.status(404).json({ error: 'Candidate not found' });
+
+  const template = templates.getTemplate(trigger.template_key);
+  if (!template) return res.status(404).json({ error: `Template '${trigger.template_key}' not found` });
+  const merge = templates.buildMergeContext({
+    candidate,
+    interview: fetchActiveInterview(candidateId),
+    sender: { name: req.user?.name, email: actor(req) },
+    applicationBaseUrl: APPLICATION_BASE_URL,
+  });
+  const subject = templates.render(template.subject, merge);
+  const body    = templates.render(template.body_html || template.body, merge);
+  const missing = [...new Set([
+    ...templates.findMissingPlaceholders(subject),
+    ...templates.findMissingPlaceholders(body),
+  ])];
+  res.json({
+    trigger,
+    template: { id: template.id, key: template.key, name: template.name },
+    subject,
+    body,
+    to: candidate.email || '',
+    missing,
+  });
+});
+
+router.post('/candidates/:id/send-trigger', async (req, res) => {
+  const candidateId = Number(req.params.id);
+  if (!Number.isInteger(candidateId)) return res.status(400).json({ error: 'Invalid candidate id' });
+  const candidate = fetchCandidate(candidateId);
+  if (!candidate) return res.status(404).json({ error: 'Candidate not found' });
+
+  const { triggerKey, subject, body, to } = req.body || {};
+  if (!triggerKey) return res.status(400).json({ error: 'triggerKey required' });
+  if (!to || !subject || !body) return res.status(400).json({ error: 'to, subject, and body are required' });
+  const missing = [...new Set([
+    ...templates.findMissingPlaceholders(subject),
+    ...templates.findMissingPlaceholders(body),
+  ])];
+  if (missing.length) {
+    return res.status(400).json({ error: `Unresolved merge fields: ${missing.join(', ')}`, missing });
+  }
+  const trigger = templates.getTrigger(triggerKey);
+  if (trigger?.send_mode === 'off') {
+    return res.status(409).json({ error: `Trigger '${triggerKey}' is set to off.` });
+  }
+
+  const user = actor(req);
+  try {
+    const result = await gmail.sendCompose({
+      to: String(to), subject: String(subject), body: String(body), sentByUser: user,
+    });
+    recordActivity(user, 'trigger_sent', 'candidate', candidateId, {
+      name: candidate.name, trigger_key: triggerKey,
+      template_key: trigger?.template_key, messageId: result.messageId,
+    });
+    broadcast({ type: 'refresh' });
+    res.json({ ok: true, messageId: result.messageId });
+  } catch (error) {
+    console.error('[onboarding] trigger send failed:', error.message);
+    res.status(502).json({ error: error.message });
+  }
+});
+
 router.patch('/triggers/:trigger_key', requireSuperAdmin, (req, res) => {
   try {
     const updated = templates.setTrigger({
