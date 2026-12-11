@@ -1,7 +1,7 @@
 import { useCallback, useEffect, useMemo, useRef, useState } from 'react';
 import {
   Inbox, Mail, AlertTriangle, CheckCircle2, RefreshCw, Link2, Unlink, Settings,
-  Archive, Send, Eye, EyeOff, ArrowLeft, Clock, User as UserIcon,
+  Archive, Send, MailOpen, MailMinus, X, Search, User as UserIcon,
 } from 'lucide-react';
 import api from '../api';
 import { useAuth } from '../context/AuthContext';
@@ -10,8 +10,8 @@ const TABS = [
   { key: 'inbox',             label: 'Inbox' },
   { key: 'sent',              label: 'Sent' },
   { key: 'unmatched',         label: 'Unmatched' },
-  { key: 'awaiting_response', label: 'Awaiting response' },
-  { key: 'all_mail',          label: 'All mail' },
+  { key: 'awaiting_response', label: 'Awaiting' },
+  { key: 'all_mail',          label: 'All' },
 ];
 
 function parseConnectResultFromUrl() {
@@ -26,27 +26,50 @@ function parseConnectResultFromUrl() {
   return { ok: result === 'ok', reason };
 }
 
-function formatTimestamp(sqlLike) {
-  if (!sqlLike) return 'never';
+function formatAbsolute(sqlLike) {
+  if (!sqlLike) return '';
   return new Date(`${String(sqlLike).replace(' ', 'T')}Z`).toLocaleString();
 }
 
-function formatRelativeTime(sqlLike) {
+function formatRelative(sqlLike) {
   if (!sqlLike) return '';
   const d = new Date(`${String(sqlLike).replace(' ', 'T')}Z`);
-  const diffMs = Date.now() - d.getTime();
-  const diffMin = Math.floor(diffMs / 60000);
-  if (diffMin < 1) return 'just now';
-  if (diffMin < 60) return `${diffMin}m ago`;
-  const diffHr = Math.floor(diffMin / 60);
-  if (diffHr < 24) return `${diffHr}h ago`;
-  const diffDay = Math.floor(diffHr / 24);
-  if (diffDay < 7) return `${diffDay}d ago`;
+  const now = new Date();
+  const isToday = d.toDateString() === now.toDateString();
+  if (isToday) {
+    return new Intl.DateTimeFormat('en-US', { hour: 'numeric', minute: '2-digit' }).format(d);
+  }
+  const diffMs = now.getTime() - d.getTime();
+  const diffDay = Math.floor(diffMs / (24 * 60 * 60 * 1000));
+  if (diffDay < 7) {
+    return new Intl.DateTimeFormat('en-US', { weekday: 'short' }).format(d);
+  }
   return new Intl.DateTimeFormat('en-US', { month: 'short', day: 'numeric' }).format(d);
 }
 
-function stripBrackets(addr) {
-  return String(addr || '').replace(/[<>]/g, '').trim();
+function parseAddress(raw) {
+  if (!raw) return { name: '', email: '' };
+  const match = String(raw).match(/^\s*"?([^"<]*?)"?\s*<([^>]+)>\s*$/);
+  if (match) return { name: match[1].trim(), email: match[2].trim() };
+  return { name: '', email: String(raw).trim() };
+}
+
+function displayName(raw) {
+  const { name, email } = parseAddress(raw);
+  return name || email || '(unknown)';
+}
+
+function avatarInitial(raw) {
+  const name = displayName(raw).trim();
+  return (name[0] || '?').toUpperCase();
+}
+
+function avatarColor(raw) {
+  const s = displayName(raw);
+  let hash = 0;
+  for (let i = 0; i < s.length; i++) hash = (hash * 31 + s.charCodeAt(i)) & 0xffffff;
+  const hue = hash % 360;
+  return `hsl(${hue}, 55%, 45%)`;
 }
 
 export default function OnboardingInbox() {
@@ -67,6 +90,7 @@ export default function OnboardingInbox() {
   const [replyOpen, setReplyOpen] = useState(false);
   const [replyBody, setReplyBody] = useState('');
   const [replySending, setReplySending] = useState(false);
+  const [debugOpen, setDebugOpen] = useState(false);
   const streamRef = useRef(null);
 
   const loadStatus = useCallback(async () => {
@@ -97,7 +121,6 @@ export default function OnboardingInbox() {
       const { data } = await api.get(`/api/onboarding/inbox/threads/${encodeURIComponent(threadId)}`);
       setThread(data.thread);
       if (data.thread?.unread) {
-        // Mark read on open
         void api.post(`/api/onboarding/inbox/threads/${encodeURIComponent(threadId)}/read`)
           .then(() => loadThreads());
       }
@@ -113,7 +136,6 @@ export default function OnboardingInbox() {
     void loadThreads(tab);
   }, [loadStatus, loadThreads, tab]);
 
-  // Live-refresh when the server broadcasts history changes
   useEffect(() => {
     const stream = new EventSource('/api/onboarding/stream', { withCredentials: true });
     streamRef.current = stream;
@@ -126,17 +148,22 @@ export default function OnboardingInbox() {
     return () => stream.close();
   }, [loadStatus, loadThreads, loadThread, selectedId]);
 
-  // Default reply recipient = the last inbound From address
   const defaultReplyTo = useMemo(() => {
     if (!thread) return '';
     const inbound = [...(thread.messages || [])].reverse().find(m => !m.isOutbound);
-    return inbound?.from ? stripBrackets(inbound.from) : (thread.messages?.[0]?.from || '');
+    return inbound?.from ? parseAddress(inbound.from).email : '';
   }, [thread]);
 
   const defaultReplySubject = useMemo(() => {
     const subj = thread?.subject || '';
     return /^re:\s/i.test(subj) ? subj : `Re: ${subj}`;
   }, [thread]);
+
+  const tabCounts = useMemo(() => {
+    const total = threads.length;
+    const unread = threads.filter(t => t.unread).length;
+    return { total, unread };
+  }, [threads]);
 
   async function onConnect() {
     window.location.href = '/api/onboarding/gmail/connect';
@@ -231,219 +258,288 @@ export default function OnboardingInbox() {
     void loadThread(threadId);
   }
 
-  return (
-    <div className="onboarding-inbox">
-      {bannerResult && (
-        <div className={`onboarding-inbox-banner is-${bannerResult.ok ? 'ok' : 'err'}`} role="alert">
-          {bannerResult.ok ? <CheckCircle2 size={14} /> : <AlertTriangle size={14} />}
-          <span>
-            {bannerResult.ok
-              ? 'Shared mailbox connected.'
-              : `Could not connect the shared mailbox: ${bannerResult.reason || 'unknown error'}`}
-          </span>
-          <button type="button" onClick={() => setBannerResult(null)}>Dismiss</button>
-        </div>
-      )}
-
-      {error && <div className="onboarding-error" role="alert">{error}</div>}
-
-      {status && !status.connected && (
-        <div className="onboarding-inbox-empty">
-          <Inbox size={36} />
+  // Disconnected / config gap state
+  if (status && !status.connected) {
+    return (
+      <div className="ib">
+        {bannerResult && (
+          <div className={`ib-banner is-${bannerResult.ok ? 'ok' : 'err'}`} role="alert">
+            {bannerResult.ok ? <CheckCircle2 size={14} /> : <AlertTriangle size={14} />}
+            <span>{bannerResult.ok ? 'Shared mailbox connected.' : `Could not connect: ${bannerResult.reason || 'unknown error'}`}</span>
+            <button type="button" onClick={() => setBannerResult(null)}><X size={14} /></button>
+          </div>
+        )}
+        {error && <div className="ib-error">{error}</div>}
+        <div className="ib-disconnected">
+          <Inbox size={44} />
           <h3>Shared mailbox is not connected</h3>
           {isSuperAdmin ? (
-            <>
-              {status.configGaps?.length ? (
-                <>
-                  <p>Missing environment variables:</p>
-                  <ul className="onboarding-inbox-gaps">
-                    {status.configGaps.map(gap => <li key={gap}><code>{gap}</code></li>)}
-                  </ul>
-                  <p className="onboarding-muted">
-                    Set these in <code>.env</code> and restart the server, then return here to connect.
-                  </p>
-                </>
-              ) : (
-                <>
-                  <p>Connect the Google account for the shared mailbox{status.expectedMailbox ? ` (${status.expectedMailbox})` : ''} to start syncing.</p>
-                  <p className="onboarding-muted">
-                    Before you click: sign out of any other Google account in this browser, OR open an incognito window.
-                  </p>
-                  <button type="button" className="onboarding-add" onClick={onConnect}>
-                    <Link2 size={14} /> Connect shared mailbox
-                  </button>
-                </>
-              )}
-            </>
+            status.configGaps?.length ? (
+              <>
+                <p>Missing environment variables:</p>
+                <ul className="ib-gaps">
+                  {status.configGaps.map(gap => <li key={gap}><code>{gap}</code></li>)}
+                </ul>
+                <p className="ib-muted">Set these in <code>.env</code> and restart the server.</p>
+              </>
+            ) : (
+              <>
+                <p>Connect {status.expectedMailbox || 'the shared mailbox'} to start syncing.</p>
+                <p className="ib-muted">Before you click: open an incognito window or sign out of other Google accounts first.</p>
+                <button type="button" className="ib-primary-btn" onClick={onConnect}>
+                  <Link2 size={14} /> Connect shared mailbox
+                </button>
+              </>
+            )
           ) : (
-            <p className="onboarding-muted">Ask a super admin to connect the shared mailbox.</p>
+            <p className="ib-muted">Ask a super admin to connect the shared mailbox.</p>
           )}
+        </div>
+      </div>
+    );
+  }
+
+  return (
+    <div className="ib">
+      {bannerResult && (
+        <div className={`ib-banner is-${bannerResult.ok ? 'ok' : 'err'}`} role="alert">
+          {bannerResult.ok ? <CheckCircle2 size={14} /> : <AlertTriangle size={14} />}
+          <span>{bannerResult.ok ? 'Shared mailbox connected.' : `Could not connect: ${bannerResult.reason || 'unknown error'}`}</span>
+          <button type="button" onClick={() => setBannerResult(null)}><X size={14} /></button>
         </div>
       )}
 
-      {status?.connected && (
-        <div className="onboarding-inbox-layout">
-          <aside className="onboarding-inbox-sidebar">
-            <div className="onboarding-inbox-connected">
-              <CheckCircle2 size={14} /> Connected
-              <div>{status.email}</div>
-            </div>
-            <div className="onboarding-inbox-tabs">
-              {TABS.map(t => (
-                <button
-                  type="button"
-                  key={t.key}
-                  className={tab === t.key ? 'active' : ''}
-                  onClick={() => { setTab(t.key); setSelectedId(null); setThread(null); }}
-                >
-                  {t.label}
-                </button>
-              ))}
-            </div>
-          </aside>
+      {error && (
+        <div className="ib-error">
+          <AlertTriangle size={14} /> {error}
+          <button type="button" onClick={() => setError('')}><X size={12} /></button>
+        </div>
+      )}
 
-          {!selectedId && (
-            <section className="onboarding-inbox-main">
-              {listMessage && (
-                <div className="onboarding-inbox-notice">
-                  <AlertTriangle size={14} /> {listMessage}
-                </div>
+      <div className="ib-toolbar">
+        <div className="ib-connected-badge" title={`Last sync: ${formatAbsolute(status?.lastSyncAt) || 'never'}`}>
+          <CheckCircle2 size={13} />
+          <span>{status?.email}</span>
+        </div>
+        <div className="ib-tabs">
+          {TABS.map(t => (
+            <button
+              key={t.key}
+              type="button"
+              className={`ib-tab ${tab === t.key ? 'is-active' : ''}`}
+              onClick={() => { setTab(t.key); setSelectedId(null); setThread(null); }}
+            >
+              {t.label}
+              {tab === t.key && tabCounts.total > 0 && (
+                <span className="ib-tab-count">{tabCounts.unread > 0 ? `${tabCounts.unread} / ${tabCounts.total}` : tabCounts.total}</span>
               )}
-              {!threads.length && !listMessage && (
-                <div className="onboarding-inbox-empty-list">
-                  <Mail size={28} />
-                  <p>No messages in this view.</p>
+            </button>
+          ))}
+        </div>
+        {isSuperAdmin && (
+          <button
+            type="button"
+            className={`ib-debug-btn ${debugOpen ? 'is-active' : ''}`}
+            onClick={() => setDebugOpen(v => !v)}
+            title="Debug panel"
+          >
+            <Settings size={14} />
+          </button>
+        )}
+      </div>
+
+      <div className="ib-pane">
+        <aside className="ib-list" aria-label="Thread list">
+          {listMessage && (
+            <div className="ib-notice"><AlertTriangle size={13} /> {listMessage}</div>
+          )}
+          {!threads.length && !listMessage && (
+            <div className="ib-list-empty">
+              <Mail size={28} />
+              <p>No messages in this view.</p>
+            </div>
+          )}
+          {threads.map(t => {
+            const { name, email } = parseAddress(t.from);
+            return (
+              <button
+                type="button"
+                key={t.id}
+                className={`ib-row ${selectedId === t.id ? 'is-selected' : ''} ${t.unread ? 'is-unread' : ''}`}
+                onClick={() => selectThread(t.id)}
+              >
+                <div className="ib-avatar" style={{ background: avatarColor(t.from) }}>
+                  {avatarInitial(t.from)}
                 </div>
-              )}
-              {threads.map(t => (
-                <article
-                  key={t.id}
-                  className={`onboarding-inbox-thread${t.unread ? ' is-unread' : ''}`}
-                  onClick={() => selectThread(t.id)}
-                >
-                  <div className="onboarding-inbox-thread-top">
-                    <strong>{stripBrackets(t.from) || '(unknown sender)'}</strong>
-                    <span>{formatRelativeTime(t.time)}</span>
+                <div className="ib-row-body">
+                  <div className="ib-row-top">
+                    <span className="ib-row-sender">{name || email || '(unknown)'}</span>
+                    <span className="ib-row-time">{formatRelative(t.time)}</span>
                   </div>
-                  <div className="onboarding-inbox-thread-subject">{t.subject || '(no subject)'}</div>
-                  <div className="onboarding-inbox-thread-snippet">{t.snippet || ''}</div>
-                  {t.candidateName ? (
-                    <span className="onboarding-inbox-chip">{t.candidateName}</span>
-                  ) : (
-                    <span className="onboarding-inbox-chip is-unmatched">Unmatched</span>
-                  )}
-                </article>
-              ))}
-            </section>
+                  <div className="ib-row-subject">
+                    {t.unread && <span className="ib-unread-dot" aria-label="unread" />}
+                    {t.subject || '(no subject)'}
+                  </div>
+                  <div className="ib-row-snippet">{t.snippet || ''}</div>
+                  <div className="ib-row-chips">
+                    {t.candidateName ? (
+                      <span className="ib-chip is-match">{t.candidateName}</span>
+                    ) : (
+                      <span className="ib-chip is-unmatched">Unmatched</span>
+                    )}
+                    {t.messageCount > 1 && <span className="ib-chip is-count">{t.messageCount}</span>}
+                  </div>
+                </div>
+              </button>
+            );
+          })}
+        </aside>
+
+        <section className="ib-detail" aria-label="Thread detail">
+          {!selectedId && (
+            <div className="ib-detail-empty">
+              <Mail size={48} />
+              <p>Select a message to read</p>
+            </div>
           )}
 
           {selectedId && (
-            <section className="onboarding-inbox-thread-view">
-              <header className="onboarding-inbox-thread-header">
-                <button type="button" className="onboarding-inbox-back" onClick={() => { setSelectedId(null); setThread(null); }}>
-                  <ArrowLeft size={14} /> Back
-                </button>
-                <div className="onboarding-inbox-thread-title">
+            <>
+              <header className="ib-detail-header">
+                <div className="ib-detail-head-main">
                   <h2>{thread?.subject || '(no subject)'}</h2>
-                  {thread?.candidateName && (
-                    <span className="onboarding-inbox-chip">{thread.candidateName}</span>
-                  )}
+                  <div className="ib-detail-head-meta">
+                    {thread?.candidateName && <span className="ib-chip is-match">{thread.candidateName}</span>}
+                    {thread?.messages?.length > 1 && (
+                      <span className="ib-muted">{thread.messages.length} messages</span>
+                    )}
+                  </div>
                 </div>
-                <div className="onboarding-inbox-thread-actions">
-                  <button type="button" onClick={onToggleRead} disabled={busy || !thread}>
-                    {thread?.unread ? <><Eye size={12} /> Mark read</> : <><EyeOff size={12} /> Mark unread</>}
+                <div className="ib-detail-actions">
+                  <button type="button" onClick={onToggleRead} disabled={busy || !thread} title={thread?.unread ? 'Mark read' : 'Mark unread'}>
+                    {thread?.unread ? <MailOpen size={14} /> : <MailMinus size={14} />}
                   </button>
-                  <button type="button" onClick={onArchive} disabled={busy || !thread}>
-                    <Archive size={12} /> Archive
+                  <button type="button" onClick={onArchive} disabled={busy || !thread} title="Archive">
+                    <Archive size={14} />
                   </button>
-                  <button type="button" className="primary" onClick={() => setReplyOpen(v => !v)} disabled={!thread}>
-                    <Send size={12} /> {replyOpen ? 'Hide reply' : 'Reply'}
+                  <button
+                    type="button"
+                    className="ib-primary-btn"
+                    onClick={() => setReplyOpen(v => !v)}
+                    disabled={!thread}
+                  >
+                    <Send size={13} /> {replyOpen ? 'Close' : 'Reply'}
                   </button>
                 </div>
               </header>
 
-              <div className="onboarding-inbox-thread-messages">
-                {threadLoading && <div className="onboarding-muted">Loading thread…</div>}
-                {thread?.messages?.map(message => (
-                  <article
-                    key={message.id}
-                    className={`onboarding-inbox-message${message.isOutbound ? ' is-outbound' : ''}`}
-                  >
-                    <header>
-                      <div>
-                        <UserIcon size={12} /> <strong>{stripBrackets(message.from)}</strong>
-                        {message.to && <> → <span>{stripBrackets(message.to)}</span></>}
+              <div className="ib-messages">
+                {threadLoading && <div className="ib-muted ib-loading">Loading…</div>}
+                {!threadLoading && thread?.messages?.map((message, idx) => (
+                  <article key={message.id} className={`ib-msg ${message.isOutbound ? 'is-outbound' : ''}`}>
+                    <header className="ib-msg-head">
+                      <div className="ib-avatar sm" style={{ background: avatarColor(message.from) }}>
+                        {avatarInitial(message.from)}
                       </div>
-                      <div><Clock size={11} /> {formatTimestamp(message.sentAt)}</div>
+                      <div className="ib-msg-meta">
+                        <div className="ib-msg-from">
+                          <strong>{displayName(message.from)}</strong>
+                          <span className="ib-muted">&lt;{parseAddress(message.from).email}&gt;</span>
+                        </div>
+                        <div className="ib-msg-sub">
+                          <UserIcon size={10} /> to {displayName(message.to) || '(unknown)'}
+                          <span className="ib-msg-sep">·</span>
+                          {formatAbsolute(message.sentAt)}
+                        </div>
+                      </div>
+                      {message.isOutbound && <span className="ib-chip is-outbound">Sent</span>}
                     </header>
+
                     {message.bodyHtml ? (
                       <iframe
-                        title={`Message ${message.id}`}
-                        className="onboarding-inbox-message-body"
+                        title={`Message ${idx}`}
+                        className="ib-msg-body"
                         sandbox=""
-                        srcDoc={`<html><head><meta charset="utf-8"><style>
-                          body{font-family:system-ui,-apple-system,Segoe UI,sans-serif;font-size:13px;color:#1f2937;margin:12px;line-height:1.5;}
-                          a{color:#2563eb;}
-                          blockquote{border-left:3px solid #e5e7eb;padding-left:10px;color:#6b7280;margin:8px 0;}
+                        srcDoc={`<html><head><meta charset="utf-8"><base target="_blank"><style>
+                          html,body{margin:0;padding:0;}
+                          body{font-family:-apple-system,BlinkMacSystemFont,"Segoe UI",system-ui,sans-serif;font-size:13.5px;color:#1f2937;padding:14px;line-height:1.55;}
+                          a{color:#2563eb;text-decoration:underline;}
+                          blockquote{border-left:3px solid #e5e7eb;padding:0 12px;color:#6b7280;margin:10px 0;}
                           img{max-width:100%;height:auto;}
-                          pre{white-space:pre-wrap;}
+                          pre{white-space:pre-wrap;word-wrap:break-word;font-family:inherit;}
+                          table{border-collapse:collapse;}
+                          h1,h2,h3,h4{margin:14px 0 6px;}
                         </style></head><body>${message.bodyHtml}</body></html>`}
                       />
                     ) : (
-                      <pre className="onboarding-inbox-message-text">{message.bodyText || message.snippet}</pre>
+                      <pre className="ib-msg-text">{message.bodyText || message.snippet}</pre>
                     )}
                   </article>
                 ))}
               </div>
 
               {replyOpen && (
-                <div className="onboarding-inbox-reply">
-                  <div className="onboarding-inbox-reply-meta">
-                    <div><strong>To:</strong> {defaultReplyTo || <em>unknown</em>}</div>
-                    <div><strong>Subject:</strong> {defaultReplySubject}</div>
+                <div className="ib-compose">
+                  <div className="ib-compose-head">
+                    <div><span className="ib-muted">To:</span> {defaultReplyTo || <em>unknown</em>}</div>
+                    <div><span className="ib-muted">Subject:</span> {defaultReplySubject}</div>
                   </div>
                   <textarea
+                    autoFocus
                     rows={8}
                     value={replyBody}
                     onChange={e => setReplyBody(e.target.value)}
-                    placeholder="Write your reply…"
+                    placeholder="Type your reply…"
                   />
-                  <div className="onboarding-inbox-reply-actions">
-                    <button type="button" className="onboarding-cancel" onClick={() => { setReplyOpen(false); setReplyBody(''); }} disabled={replySending}>
-                      Cancel
+                  <div className="ib-compose-actions">
+                    <button
+                      type="button"
+                      className="ib-secondary-btn"
+                      onClick={() => { setReplyOpen(false); setReplyBody(''); }}
+                      disabled={replySending}
+                    >
+                      Discard
                     </button>
-                    <button type="button" className="onboarding-add" onClick={onSendReply} disabled={replySending || !replyBody.trim()}>
-                      <Send size={13} /> {replySending ? 'Sending…' : 'Send reply'}
+                    <button
+                      type="button"
+                      className="ib-primary-btn"
+                      onClick={onSendReply}
+                      disabled={replySending || !replyBody.trim()}
+                    >
+                      <Send size={13} /> {replySending ? 'Sending…' : 'Send'}
                     </button>
                   </div>
                 </div>
               )}
-            </section>
+            </>
           )}
+        </section>
+      </div>
 
-          {isSuperAdmin && (
-            <aside className="onboarding-inbox-debug">
-              <h3><Settings size={14} /> Debug</h3>
-              <dl>
-                <dt>Connected account</dt><dd>{status.email}</dd>
-                <dt>Connected by</dt><dd>{status.connectedBy}</dd>
-                <dt>Connected at</dt><dd>{formatTimestamp(status.connectedAt)}</dd>
-                <dt>Last history id</dt><dd>{status.lastHistoryId || '—'}</dd>
-                <dt>Last sync at</dt><dd>{formatTimestamp(status.lastSyncAt)}</dd>
-                <dt>Last sync error</dt><dd>{status.lastSyncError || 'none'}</dd>
-                <dt>Sync in flight</dt><dd>{status.syncInFlight ? 'yes' : 'no'}</dd>
-                <dt>Callback URL</dt><dd className="mono">{status.callbackUrl}</dd>
-              </dl>
-              <div className="onboarding-inbox-debug-actions">
-                <button type="button" onClick={onForceResync} disabled={busy}>
-                  <RefreshCw size={12} className={busy ? 'spin' : ''} /> Force resync
-                </button>
-                <button type="button" className="danger" onClick={onDisconnect} disabled={busy}>
-                  <Unlink size={12} /> Disconnect
-                </button>
-              </div>
-            </aside>
-          )}
+      {isSuperAdmin && debugOpen && status && (
+        <div className="ib-debug-drawer">
+          <header>
+            <h3><Settings size={14} /> Debug</h3>
+            <button type="button" onClick={() => setDebugOpen(false)}><X size={14} /></button>
+          </header>
+          <dl>
+            <dt>Connected account</dt><dd>{status.email}</dd>
+            <dt>Connected by</dt><dd>{status.connectedBy || '—'}</dd>
+            <dt>Connected at</dt><dd>{formatAbsolute(status.connectedAt)}</dd>
+            <dt>Last history ID</dt><dd>{status.lastHistoryId || '—'}</dd>
+            <dt>Last sync at</dt><dd>{formatAbsolute(status.lastSyncAt) || 'never'}</dd>
+            <dt>Last sync error</dt><dd>{status.lastSyncError || 'none'}</dd>
+            <dt>Sync in flight</dt><dd>{status.syncInFlight ? 'yes' : 'no'}</dd>
+            <dt>Callback URL</dt><dd className="mono">{status.callbackUrl}</dd>
+          </dl>
+          <div className="ib-debug-actions">
+            <button type="button" onClick={onForceResync} disabled={busy}>
+              <RefreshCw size={12} className={busy ? 'spin' : ''} /> Force resync
+            </button>
+            <button type="button" className="danger" onClick={onDisconnect} disabled={busy}>
+              <Unlink size={12} /> Disconnect
+            </button>
+          </div>
         </div>
       )}
     </div>
