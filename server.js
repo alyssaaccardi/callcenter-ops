@@ -83,7 +83,7 @@ app.use(helmet({
       imgSrc:     ["'self'", 'data:', 'https://lh3.googleusercontent.com'],
       mediaSrc:   ["'self'", 'blob:'],
       connectSrc: ["'self'"],
-      frameSrc:   ["'self'", 'https://al-app-portal.vercel.app'],
+      frameSrc:   ["'self'", 'https://al-app-portal.vercel.app', 'https://calendar.google.com'],
     },
   },
 }));
