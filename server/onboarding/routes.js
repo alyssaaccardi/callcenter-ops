@@ -1163,11 +1163,20 @@ router.post('/candidates/:id/interview', async (req, res) => {
   let emailMessageId = null;
   let emailError = null;
   try {
-    const sent = await google.sendEmail({ to: recipientEmail, subject, body: renderedBody });
+    const interviewInviteTemplate = templates.getTemplate('interview_invite');
+    const sent = await gmail.sendCompose({
+      to: recipientEmail,
+      subject,
+      body: renderedBody,
+      sentByUser: actor(req),
+      candidateId,
+      templateKey: 'interview_invite',
+      templateVersion: interviewInviteTemplate?.version || null,
+    });
     emailMessageId = sent.messageId;
   } catch (error) {
     emailError = error.message || 'Email send failed';
-    console.error('[onboarding] sendEmail failed:', emailError);
+    console.error('[onboarding] interview invite send failed:', emailError);
   }
 
   let interviewId;
@@ -1263,11 +1272,20 @@ router.patch('/interviews/:id', async (req, res) => {
   let emailMessageId = null;
   let emailError = null;
   try {
-    const sent = await google.sendEmail({ to: recipientEmail, subject, body: renderedBody });
+    const rescheduleTemplate = templates.getTemplate('interview_reschedule');
+    const sent = await gmail.sendCompose({
+      to: recipientEmail,
+      subject,
+      body: renderedBody,
+      sentByUser: actor(req),
+      candidateId: interview.candidate_id,
+      templateKey: 'interview_reschedule',
+      templateVersion: rescheduleTemplate?.version || null,
+    });
     emailMessageId = sent.messageId;
   } catch (error) {
     emailError = error.message || 'Email send failed';
-    console.error('[onboarding] sendEmail failed on reschedule:', emailError);
+    console.error('[onboarding] reschedule email send failed:', emailError);
   }
 
   try {
@@ -1367,7 +1385,12 @@ router.post('/interviews/:id/retry-send', async (req, res) => {
   if (!to) return res.status(400).json({ error: 'Candidate has no email on file' });
 
   try {
-    const sent = await google.sendEmail({ to, subject, body });
+    const sent = await gmail.sendCompose({
+      to, subject, body,
+      sentByUser: actor(req),
+      candidateId: interview.candidate_id,
+      templateKey: 'interview_invite',
+    });
     db.prepare('UPDATE interviews SET email_message_id = ?, email_subject = ?, email_to = ? WHERE id = ?')
       .run(sent.messageId, subject, to, interviewId);
     recordActivity(actor(req), 'interview_email_retried', 'candidate', interview.candidate_id, {
