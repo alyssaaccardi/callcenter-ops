@@ -47,6 +47,8 @@ export default function CandidateDrawer({
   onCancelInterview,
   onOpenMerge,
   onRecordOutcome,
+  onSeparate,
+  onRefreshBoard,
 }) {
   const [data, setData] = useState(null);
   const [boardMeta, setBoardMeta] = useState({ tracks: [], positions: [] });
@@ -86,6 +88,16 @@ export default function CandidateDrawer({
   }, [candidateId]);
 
   useEffect(() => { void load(); }, [load]);
+
+  async function onSetActive() {
+    try {
+      await api.post(`/api/onboarding/candidates/${candidateId}/set-active`);
+      await load();
+      onRefreshBoard?.();
+    } catch (requestError) {
+      setError(requestError.response?.data?.error || 'Could not set active.');
+    }
+  }
 
   async function onSave() {
     setSaving(true);
@@ -169,6 +181,35 @@ export default function CandidateDrawer({
 
         {!loading && candidate && (
           <div className="cdrawer-body">
+            <section className="cdrawer-section">
+              <h3>Lifecycle</h3>
+              <div className="cdrawer-lifecycle">
+                <span className={`cdrawer-lc-chip is-${candidate.lifecycle_status}`}>
+                  {candidate.lifecycle_status}
+                </span>
+                {candidate.hire_date && <span className="cdrawer-muted">hired {candidate.hire_date}</span>}
+                {candidate.separation_date && (
+                  <span className="cdrawer-muted">separated {candidate.separation_date} ({candidate.separation_type})</span>
+                )}
+                {candidate.rehire_eligible && (
+                  <span className={`cdrawer-lc-chip is-rehire-${candidate.rehire_eligible}`}>
+                    rehire: {candidate.rehire_eligible}
+                  </span>
+                )}
+              </div>
+              {candidate.separation_notes && (
+                <div className="cdrawer-muted" style={{ fontSize: 12 }}>{candidate.separation_notes}</div>
+              )}
+              <div className="cdrawer-lifecycle-actions">
+                {candidate.lifecycle_status === 'hired' && (
+                  <button type="button" onClick={onSetActive}>Mark Active</button>
+                )}
+                {['hired', 'active'].includes(candidate.lifecycle_status) && (
+                  <button type="button" className="danger" onClick={() => onSeparate?.(candidate)}>Separate</button>
+                )}
+              </div>
+            </section>
+
             <section className="cdrawer-section">
               <h3>Contact</h3>
               {editMode ? (

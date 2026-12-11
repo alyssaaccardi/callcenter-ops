@@ -206,6 +206,32 @@ ensureColumn('candidates', 'rejection_reason', 'TEXT');
 ensureColumn('candidates', 'rejection_notes', 'TEXT');
 ensureColumn('candidates', 'merged_into_candidate_id', 'INTEGER');
 ensureColumn('candidates', 'followup_sent_at', 'TEXT');
+ensureColumn('candidates', 'lifecycle_status', "TEXT NOT NULL DEFAULT 'candidate'");
+ensureColumn('candidates', 'hire_date', 'TEXT');
+ensureColumn('candidates', 'separation_date', 'TEXT');
+ensureColumn('candidates', 'separation_type', 'TEXT');
+ensureColumn('candidates', 'separation_notes', 'TEXT');
+ensureColumn('candidates', 'rehire_eligible', 'TEXT');
+ensureColumn('candidates', 'archived_at', 'TEXT');
+
+db.exec(`
+CREATE TABLE IF NOT EXISTS backups_log (
+  id INTEGER PRIMARY KEY AUTOINCREMENT,
+  started_at TEXT NOT NULL DEFAULT (datetime('now')),
+  finished_at TEXT,
+  status TEXT NOT NULL,
+  s3_key TEXT,
+  size_bytes INTEGER,
+  error TEXT
+);
+CREATE INDEX IF NOT EXISTS idx_backups_log_started ON backups_log(started_at);
+CREATE INDEX IF NOT EXISTS idx_candidates_lifecycle ON candidates(lifecycle_status);
+CREATE INDEX IF NOT EXISTS idx_candidates_archived ON candidates(archived_at);
+`);
+
+// Seed the retention-months setting as disabled (0). User confirms policy
+// before anyone runs the archiver.
+db.prepare("INSERT OR IGNORE INTO settings (key, value) VALUES ('retention_months', '0')").run();
 
 // Interview outcome recorded when the card leaves Interview Set
 ensureColumn('interviews', 'outcome', 'TEXT');

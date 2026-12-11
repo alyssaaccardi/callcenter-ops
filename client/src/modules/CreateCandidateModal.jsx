@@ -155,10 +155,22 @@ export default function CreateCandidateModal({ threadId, onClose, onCreated }) {
         {phase === 'duplicate' && duplicate && (
           <div className="ccm-duplicate">
             <UserCheck size={28} />
-            <h3>Already in pipeline</h3>
+            <h3>Already in our records</h3>
             <p>
-              <strong>{duplicate.name}</strong> is already a candidate (matched on {duplicate.matchedOn}, currently in <em>{duplicate.stage}</em>).
+              <strong>{duplicate.name}</strong> matched on {duplicate.matchedOn}.
+              Lifecycle: <em>{duplicate.lifecycle_status || 'candidate'}</em>, stage <em>{duplicate.stage}</em>.
+              {duplicate.rehire_eligible && (
+                <> Rehire eligibility on file: <strong>{duplicate.rehire_eligible}</strong>.</>
+              )}
             </p>
+            {duplicate.separation_type && (
+              <p className="ccm-muted">
+                Last separation: {duplicate.separation_type}{duplicate.separation_notes ? ` — "${duplicate.separation_notes}"` : ''}
+              </p>
+            )}
+            {duplicate.rejection_reason && !duplicate.separation_type && (
+              <p className="ccm-muted">Last rejection reason: {duplicate.rejection_reason}</p>
+            )}
             <p className="ccm-muted">
               Link this thread to their record{selectedAttachment ? ' and attach the selected resume' : ''}?
               Nothing in their existing record is deleted — the resume (if any) replaces the resume_s3_key but the old file stays in storage.

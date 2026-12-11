@@ -10,6 +10,9 @@ import RejectionModal from './RejectionModal';
 import MergeCandidateModal from './MergeCandidateModal';
 import LogCallModal from './LogCallModal';
 import FollowUpModal from './FollowUpModal';
+import SeparationModal from './SeparationModal';
+import OnboardingPeople from './OnboardingPeople';
+import { Users as UsersIcon } from 'lucide-react';
 import './OnboardingBoard.css';
 
 const EMPTY_FORM = { name: '', email: '', phone: '', trackId: '', positionId: '' };
@@ -51,6 +54,7 @@ export default function OnboardingBoard() {
   const [drawerCandidateId, setDrawerCandidateId] = useState(null);
   const [logCallTarget, setLogCallTarget] = useState(null);
   const [followUpTarget, setFollowUpTarget] = useState(null);
+  const [separationTarget, setSeparationTarget] = useState(null);
   const [view, setView] = useState('board');
   const [boardFilter, setBoardFilter] = useState('all');
   // { candidate, interview?: existing when rescheduling }
@@ -217,6 +221,15 @@ export default function OnboardingBoard() {
             >
               <Inbox size={14} /> Inbox
             </button>
+            <button
+              type="button"
+              role="tab"
+              aria-selected={view === 'people'}
+              className={view === 'people' ? 'active' : ''}
+              onClick={() => setView('people')}
+            >
+              <UsersIcon size={14} /> People
+            </button>
           </div>
           {view === 'board' && (
             <button className="onboarding-add" type="button" onClick={() => setShowAdd(true)}>
@@ -245,6 +258,8 @@ export default function OnboardingBoard() {
         <OnboardingCalendar />
       ) : view === 'inbox' ? (
         <OnboardingInbox />
+      ) : view === 'people' ? (
+        <OnboardingPeople onOpenCandidate={(id) => setDrawerCandidateId(id)} />
       ) : loading ? (
         <div className="onboarding-loading">Loading candidates…</div>
       ) : (
@@ -490,6 +505,14 @@ export default function OnboardingBoard() {
         />
       )}
 
+      {separationTarget && (
+        <SeparationModal
+          candidate={separationTarget}
+          onClose={() => setSeparationTarget(null)}
+          onDone={() => { setSeparationTarget(null); void loadBoard(); }}
+        />
+      )}
+
       {drawerCandidateId && (
         <CandidateDrawer
           candidateId={drawerCandidateId}
@@ -506,6 +529,8 @@ export default function OnboardingBoard() {
           }}
           onOpenMerge={(candidate) => setMergeTarget(candidate)}
           onRecordOutcome={(candidate, interview) => setOutcomeTarget({ candidate, interview })}
+          onSeparate={(candidate) => setSeparationTarget(candidate)}
+          onRefreshBoard={() => void loadBoard()}
         />
       )}
     </section>

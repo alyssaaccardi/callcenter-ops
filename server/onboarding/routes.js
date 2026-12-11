@@ -9,6 +9,7 @@ const gmail = require('./services/gmail');
 const emailParser = require('./services/email-parser');
 const resumeStorage = require('./services/resume-storage');
 const reminders = require('./services/reminders');
+const backup = require('./services/backup');
 
 const router = express.Router();
 const STAGES = [
@@ -17,13 +18,19 @@ const STAGES = [
   'Interview Set',
   'Interview Passed',
   'Training Scheduled',
+  'Training Completed',
+  'Hired',
   'No-Show',
   'Unresponsive',
   'Withdrawn',
   'Rejected',
 ];
+const LIFECYCLE_STATUSES = ['candidate', 'hired', 'active', 'separated'];
+const SEPARATION_TYPES = ['voluntary', 'involuntary', 'no-call-no-show', 'failed training', 'other'];
+const REHIRE_OPTIONS = ['yes', 'no', 'review'];
 const REJECTION_REASONS = [
   'Failed interview',
+  'Failed training',
   'Not qualified',
   'Salary mismatch',
   'Schedule conflict',
@@ -46,6 +53,8 @@ gmail.startSyncLoop({
 });
 // Reminder dispatcher — interview 24h/1h, training 24h, application nudge.
 reminders.start();
+// Nightly SQLite backup to iDrive e2.
+backup.start({ gmail });
 
 function actor(req) {
   return req.user?.email || req.user?.name || 'Unknown user';
@@ -349,6 +358,171 @@ router.post('/candidates/:id/merge-into', async (req, res) => {
   }
 });
 
+function buildPeopleQuery(filters) {
+  const conditions = ['c.merged_into_candidate_id IS NULL'];
+  const params = [];
+  if (filters.lifecycleStatus && LIFECYCLE_STATUSES.includes(filters.lifecycleStatus)) {
+    conditions.push('c.lifecycle_status = ?');
+    params.push(filters.lifecycleStatus);
+  }
+  if (filters.stage && STAGES.includes(filters.stage)) {
+    conditions.push('c.stage = ?');
+    params.push(filters.stage);
+  }
+  if (filters.trackId && Number.isInteger(Number(filters.trackId))) {
+    conditions.push('c.track_id = ?');
+    params.push(Number(filters.trackId));
+  }
+  if (filters.positionId && Number.isInteger(Number(filters.positionId))) {
+    conditions.push('c.position_id = ?');
+    params.push(Number(filters.positionId));
+  }
+  if (filters.source) {
+    conditions.push('c.source = ?');
+    params.push(String(filters.source));
+  }
+  if (filters.rehireEligible && REHIRE_OPTIONS.includes(filters.rehireEligible)) {
+    conditions.push('c.rehire_eligible = ?');
+    params.push(filters.rehireEligible);
+  }
+  if (filters.dateFrom && /^\d{4}-\d{2}-\d{2}$/.test(filters.dateFrom)) {
+    conditions.push("date(c.created_at) >= ?");
+    params.push(filters.dateFrom);
+  }
+  if (filters.dateTo && /^\d{4}-\d{2}-\d{2}$/.test(filters.dateTo)) {
+    conditions.push("date(c.created_at) <= ?");
+    params.push(filters.dateTo);
+  }
+  if (filters.reason) {
+    conditions.push('(c.rejection_reason = ? OR c.separation_type = ?)');
+    params.push(String(filters.reason), String(filters.reason));
+  }
+  if (filters.search) {
+    const like = `%${String(filters.search).toLowerCase()}%`;
+    conditions.push('(LOWER(c.name) LIKE ? OR LOWER(c.email) LIKE ? OR c.phone LIKE ?)');
+    params.push(like, like, like);
+  }
+  if (!filters.includeArchived) {
+    conditions.push('c.archived_at IS NULL');
+  }
+  return { where: conditions.join(' AND '), params };
+}
+
+router.get('/people', (req, res) => {
+  const filters = {
+    lifecycleStatus:  req.query.lifecycle_status,
+    stage:            req.query.stage,
+    trackId:          req.query.track_id,
+    positionId:       req.query.position_id,
+    source:           req.query.source,
+    rehireEligible:   req.query.rehire_eligible,
+    dateFrom:         req.query.date_from,
+    dateTo:           req.query.date_to,
+    reason:           req.query.reason,
+    search:           req.query.q,
+    includeArchived:  req.query.include_archived === '1',
+  };
+  const { where, params } = buildPeopleQuery(filters);
+  const rows = db.prepare(`
+    SELECT c.id, c.name, c.email, c.phone, c.stage, c.lifecycle_status,
+           c.source, c.created_at, c.updated_at, c.hire_date, c.separation_date,
+           c.separation_type, c.rehire_eligible, c.rejection_reason,
+           c.archived_at, c.resume_s3_key,
+           t.name AS track, p.name AS position,
+           (SELECT MAX(created_at) FROM activity_log
+             WHERE target_type = 'candidate' AND target_id = CAST(c.id AS TEXT)) AS last_activity
+    FROM candidates c
+    JOIN tracks t ON t.id = c.track_id
+    JOIN positions p ON p.id = c.position_id
+    WHERE ${where}
+    ORDER BY c.created_at DESC
+    LIMIT 500
+  `).all(...params);
+  res.json({ people: rows, count: rows.length });
+});
+
+router.get('/system/backups', requireSuperAdmin, (req, res) => {
+  res.json({
+    configured: backup.isConfigured(),
+    recent: backup.recent(20),
+  });
+});
+
+router.post('/system/backup-now', requireSuperAdmin, async (req, res) => {
+  try {
+    const result = await backup.runOnce();
+    res.json(result);
+  } catch (error) {
+    res.status(500).json({ error: error.message || 'Backup failed' });
+  }
+});
+
+router.get('/system/retention', requireSuperAdmin, (req, res) => {
+  const row = db.prepare("SELECT value FROM settings WHERE key = 'retention_months'").get();
+  res.json({ retention_months: Number(row?.value || 0) });
+});
+
+router.patch('/system/retention', requireSuperAdmin, (req, res) => {
+  const months = Number(req.body?.retention_months);
+  if (!Number.isInteger(months) || months < 0 || months > 120) {
+    return res.status(400).json({ error: 'retention_months must be an integer 0-120' });
+  }
+  db.prepare("UPDATE settings SET value = ?, updated_at = datetime('now') WHERE key = 'retention_months'").run(String(months));
+  recordActivity(actor(req), 'retention_updated', 'onboarding', 'settings', { retention_months: months });
+  res.json({ ok: true, retention_months: months });
+});
+
+router.get('/people/export.csv', (req, res) => {
+  if (!isSuperAdmin(req)) return res.status(403).send('Super admin required');
+  const filters = {
+    lifecycleStatus:  req.query.lifecycle_status,
+    stage:            req.query.stage,
+    trackId:          req.query.track_id,
+    positionId:       req.query.position_id,
+    source:           req.query.source,
+    rehireEligible:   req.query.rehire_eligible,
+    dateFrom:         req.query.date_from,
+    dateTo:           req.query.date_to,
+    reason:           req.query.reason,
+    search:           req.query.q,
+    includeArchived:  req.query.include_archived === '1',
+  };
+  const { where, params } = buildPeopleQuery(filters);
+  const rows = db.prepare(`
+    SELECT c.id, c.name, c.email, c.phone, c.stage, c.lifecycle_status,
+           c.source, c.created_at, c.hire_date, c.separation_date,
+           c.separation_type, c.separation_notes, c.rehire_eligible,
+           c.rejection_reason, c.rejection_notes,
+           t.name AS track, p.name AS position
+    FROM candidates c
+    JOIN tracks t ON t.id = c.track_id
+    JOIN positions p ON p.id = c.position_id
+    WHERE ${where}
+    ORDER BY c.created_at DESC
+    LIMIT 10000
+  `).all(...params);
+
+  const headers = [
+    'id', 'name', 'email', 'phone', 'stage', 'lifecycle_status', 'track',
+    'position', 'source', 'created_at', 'hire_date', 'separation_date',
+    'separation_type', 'rehire_eligible', 'rejection_reason',
+    'separation_notes', 'rejection_notes',
+  ];
+  const escape = v => {
+    if (v == null) return '';
+    const s = String(v);
+    return /[",\n]/.test(s) ? `"${s.replace(/"/g, '""')}"` : s;
+  };
+  const lines = [headers.join(',')];
+  for (const r of rows) lines.push(headers.map(h => escape(r[h])).join(','));
+  const csv = lines.join('\r\n');
+
+  res.setHeader('Content-Type', 'text/csv; charset=utf-8');
+  res.setHeader('Content-Disposition', `attachment; filename="onboarding-people-${new Date().toISOString().slice(0, 10)}.csv"`);
+  recordActivity(actor(req), 'people_csv_exported', 'onboarding', 'people', { row_count: rows.length });
+  res.send(csv);
+});
+
 router.get('/candidates-list', (req, res) => {
   const search = typeof req.query.q === 'string' ? req.query.q.trim() : '';
   const excludeId = Number(req.query.exclude) || 0;
@@ -452,6 +626,20 @@ router.patch('/candidates/:id/stage', (req, res) => {
       code: 'needs_interview_passed',
     });
   }
+  // Gatekeep: Training Completed only from Training Scheduled
+  if (stage === 'Training Completed' && candidate.stage !== 'Training Scheduled') {
+    return res.status(409).json({
+      error: 'Training Completed is only reachable from Training Scheduled.',
+      code: 'needs_training_scheduled',
+    });
+  }
+  // Gatekeep: Hired only from Training Completed
+  if (stage === 'Hired' && candidate.stage !== 'Training Completed') {
+    return res.status(409).json({
+      error: 'Hired is only reachable from Training Completed.',
+      code: 'needs_training_completed',
+    });
+  }
   // Gatekeep: rejection reason required when moving to Rejected
   if (stage === 'Rejected' && !String(rejectionReason || '').trim()) {
     return res.status(409).json({
@@ -473,6 +661,11 @@ router.patch('/candidates/:id/stage', (req, res) => {
         db.prepare('UPDATE candidates SET rejection_reason = ?, rejection_notes = ? WHERE id = ?')
           .run(String(rejectionReason), String(rejectionNotes || '').trim() || null, candidateId);
       }
+      // Hired stage transition sets lifecycle=hired + hire_date
+      if (stage === 'Hired') {
+        db.prepare("UPDATE candidates SET lifecycle_status = 'hired', hire_date = date('now') WHERE id = ?")
+          .run(candidateId);
+      }
       db.prepare(`
         INSERT INTO stage_history (candidate_id, from_stage, to_stage, changed_by)
         VALUES (?, ?, ?, ?)
@@ -482,6 +675,7 @@ router.patch('/candidates/:id/stage', (req, res) => {
         from: candidate.stage,
         to: stage,
         rejection_reason: stage === 'Rejected' ? rejectionReason : undefined,
+        lifecycle_transition: stage === 'Hired' ? 'hired' : undefined,
       });
     });
     update();
@@ -565,6 +759,90 @@ router.post('/candidates/:id/outcome', async (req, res) => {
 
 router.get('/rejection-reasons', (req, res) => {
   res.json({ reasons: REJECTION_REASONS });
+});
+
+router.get('/lifecycle-options', (req, res) => {
+  res.json({
+    lifecycleStatuses: LIFECYCLE_STATUSES,
+    separationTypes: SEPARATION_TYPES,
+    rehireOptions: REHIRE_OPTIONS,
+  });
+});
+
+router.post('/candidates/:id/set-active', (req, res) => {
+  const candidateId = Number(req.params.id);
+  if (!Number.isInteger(candidateId)) return res.status(400).json({ error: 'Invalid candidate id' });
+  if (!isSuperAdmin(req) && req.user?.role !== 'onboarding'
+      && !(req.user?.additionalRoles || []).includes('onboarding')) {
+    return res.status(403).json({ error: 'super_admin or onboarding role required' });
+  }
+  const candidate = db.prepare('SELECT id, name, lifecycle_status FROM candidates WHERE id = ?').get(candidateId);
+  if (!candidate) return res.status(404).json({ error: 'Candidate not found' });
+  if (candidate.lifecycle_status !== 'hired') {
+    return res.status(409).json({ error: `Only hired candidates can be moved to Active (currently ${candidate.lifecycle_status}).` });
+  }
+  try {
+    db.prepare("UPDATE candidates SET lifecycle_status = 'active', updated_at = datetime('now') WHERE id = ?").run(candidateId);
+    recordActivity(actor(req), 'lifecycle_set_active', 'candidate', candidateId, { name: candidate.name });
+    broadcast({ type: 'refresh' });
+    res.json({ ok: true });
+  } catch (error) {
+    console.error('[onboarding] set-active failed:', error.message);
+    res.status(500).json({ error: 'Could not set active.' });
+  }
+});
+
+router.post('/candidates/:id/separate', (req, res) => {
+  const candidateId = Number(req.params.id);
+  if (!Number.isInteger(candidateId)) return res.status(400).json({ error: 'Invalid candidate id' });
+  const candidate = db.prepare('SELECT id, name, lifecycle_status FROM candidates WHERE id = ?').get(candidateId);
+  if (!candidate) return res.status(404).json({ error: 'Candidate not found' });
+  if (!['hired', 'active'].includes(candidate.lifecycle_status)) {
+    return res.status(409).json({ error: `Only hired or active people can be separated (currently ${candidate.lifecycle_status}).` });
+  }
+
+  const { separationDate, separationType, separationNotes, rehireEligible } = req.body || {};
+  if (!separationType || !SEPARATION_TYPES.includes(String(separationType))) {
+    return res.status(400).json({ error: 'Invalid separation type', types: SEPARATION_TYPES });
+  }
+  if (!rehireEligible || !REHIRE_OPTIONS.includes(String(rehireEligible))) {
+    return res.status(400).json({ error: 'Invalid rehire eligible value', options: REHIRE_OPTIONS });
+  }
+  const effectiveDate = separationDate && /^\d{4}-\d{2}-\d{2}$/.test(separationDate)
+    ? separationDate
+    : new Date().toISOString().slice(0, 10);
+
+  try {
+    const tx = db.transaction(() => {
+      db.prepare(`
+        UPDATE candidates
+        SET lifecycle_status = 'separated',
+            separation_date = ?,
+            separation_type = ?,
+            separation_notes = ?,
+            rehire_eligible = ?,
+            updated_at = datetime('now')
+        WHERE id = ?
+      `).run(
+        effectiveDate,
+        String(separationType),
+        String(separationNotes || '').trim() || null,
+        String(rehireEligible),
+        candidateId,
+      );
+      recordActivity(actor(req), 'lifecycle_separated', 'candidate', candidateId, {
+        name: candidate.name,
+        separation_type: separationType,
+        rehire_eligible: rehireEligible,
+      });
+    });
+    tx();
+    broadcast({ type: 'refresh' });
+    res.json({ ok: true });
+  } catch (error) {
+    console.error('[onboarding] separate failed:', error.message);
+    res.status(500).json({ error: 'Could not record separation.' });
+  }
 });
 
 // ─── Interview scheduling ───────────────────────────────────────────────────
@@ -1128,15 +1406,20 @@ function normalizePhone(raw) {
 function findDuplicateCandidate({ email, phone }) {
   const normalizedEmail = String(email || '').trim().toLowerCase();
   const normalizedPhone = normalizePhone(phone);
+  const selectCols = `
+    id, name, email, phone, stage, resume_s3_key,
+    lifecycle_status, hire_date, separation_date, separation_type,
+    separation_notes, rehire_eligible, rejection_reason
+  `;
   if (normalizedEmail) {
     const byEmail = db.prepare(
-      'SELECT id, name, email, phone, stage, resume_s3_key FROM candidates WHERE LOWER(email) = ? LIMIT 1',
+      `SELECT ${selectCols} FROM candidates WHERE LOWER(email) = ? LIMIT 1`,
     ).get(normalizedEmail);
     if (byEmail) return { ...byEmail, matchedOn: 'email' };
   }
   if (normalizedPhone) {
     const byPhone = db.prepare(`
-      SELECT id, name, email, phone, stage, resume_s3_key FROM candidates
+      SELECT ${selectCols} FROM candidates
       WHERE phone IS NOT NULL AND REPLACE(REPLACE(REPLACE(REPLACE(REPLACE(phone, '-', ''), ' ', ''), '(', ''), ')', ''), '+', '') LIKE ?
       LIMIT 1
     `).get(`%${normalizedPhone}`);
