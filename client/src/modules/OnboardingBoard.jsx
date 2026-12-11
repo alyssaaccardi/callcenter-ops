@@ -1,5 +1,5 @@
 import { useCallback, useEffect, useMemo, useState } from 'react';
-import { Plus, Users, Activity, GripVertical, X, Calendar, CalendarDays, Inbox, Video, RotateCcw, Trash2, AlertTriangle } from 'lucide-react';
+import { Plus, Users, Activity, GripVertical, X, Calendar, CalendarDays, Inbox, Video, RotateCcw, Trash2, AlertTriangle, FileText } from 'lucide-react';
 import api from '../api';
 import InterviewModal from './InterviewModal';
 import OnboardingCalendar from './OnboardingCalendar';
@@ -228,6 +228,17 @@ export default function OnboardingBoard() {
                       <div className="onboarding-tags">
                         <span>{candidate.track}</span>
                         <span>{candidate.position}</span>
+                        {candidate.resume_s3_key && (
+                          <a
+                            href={`/api/onboarding/candidates/${candidate.id}/resume`}
+                            target="_blank"
+                            rel="noreferrer"
+                            className="onboarding-resume-link"
+                            onClick={e => e.stopPropagation()}
+                          >
+                            <FileText size={10} /> Resume
+                          </a>
+                        )}
                       </div>
 
                       {stage === INTERVIEW_STAGE && candidate.interview && (

@@ -1,10 +1,11 @@
 import { useCallback, useEffect, useMemo, useRef, useState } from 'react';
 import {
   Inbox, Mail, AlertTriangle, CheckCircle2, RefreshCw, Link2, Unlink, Settings,
-  Archive, Send, MailOpen, MailMinus, X, Search, User as UserIcon,
+  Archive, Send, MailOpen, MailMinus, X, UserPlus, User as UserIcon,
 } from 'lucide-react';
 import api from '../api';
 import { useAuth } from '../context/AuthContext';
+import CreateCandidateModal from './CreateCandidateModal';
 
 const TABS = [
   { key: 'inbox',             label: 'Inbox' },
@@ -91,6 +92,7 @@ export default function OnboardingInbox() {
   const [replyBody, setReplyBody] = useState('');
   const [replySending, setReplySending] = useState(false);
   const [debugOpen, setDebugOpen] = useState(false);
+  const [createCandidateOpen, setCreateCandidateOpen] = useState(false);
   const streamRef = useRef(null);
 
   const loadStatus = useCallback(async () => {
@@ -422,6 +424,11 @@ export default function OnboardingInbox() {
                   <button type="button" onClick={onArchive} disabled={busy || !thread} title="Archive">
                     <Archive size={14} />
                   </button>
+                  {thread && !thread.candidateId && (
+                    <button type="button" onClick={() => setCreateCandidateOpen(true)} disabled={busy} title="Create candidate from this thread">
+                      <UserPlus size={14} /> New candidate
+                    </button>
+                  )}
                   <button
                     type="button"
                     className="ib-primary-btn"
@@ -515,6 +522,19 @@ export default function OnboardingInbox() {
           )}
         </section>
       </div>
+
+      {createCandidateOpen && selectedId && (
+        <CreateCandidateModal
+          threadId={selectedId}
+          onClose={() => setCreateCandidateOpen(false)}
+          onCreated={async (result) => {
+            setCreateCandidateOpen(false);
+            await loadThread(selectedId);
+            await loadThreads();
+            if (result?.resumeError) setError(`Candidate created, but resume failed: ${result.resumeError}`);
+          }}
+        />
+      )}
 
       {isSuperAdmin && debugOpen && status && (
         <div className="ib-debug-drawer">

@@ -50,14 +50,16 @@ function upsertMessage(parsed) {
     INSERT OR REPLACE INTO email_messages
       (message_id, thread_id, from_address, to_address, cc_address, bcc_address,
        subject, snippet, body_text, body_html, sent_at, is_outbound,
-       label_ids_json, headers_json, in_reply_to, message_header_id, payload_json)
-    VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, '{}')
+       label_ids_json, headers_json, in_reply_to, message_header_id,
+       attachments_json, payload_json)
+    VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, '{}')
   `).run(
     parsed.messageId, parsed.threadId, parsed.fromAddress, parsed.toAddress,
     parsed.ccAddress, parsed.bccAddress, parsed.subject, parsed.snippet,
     parsed.bodyText, parsed.bodyHtml, parsed.sentAt, parsed.isOutbound ? 1 : 0,
     JSON.stringify(parsed.labelIds), JSON.stringify(parsed.headers),
     parsed.inReplyTo || null, parsed.messageHeaderId || null,
+    JSON.stringify(parsed.attachments || []),
   );
 }
 

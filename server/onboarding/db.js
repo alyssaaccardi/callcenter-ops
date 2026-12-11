@@ -199,6 +199,7 @@ ensureColumn('email_messages', 'label_ids_json', "TEXT NOT NULL DEFAULT '[]'");
 ensureColumn('email_messages', 'headers_json', "TEXT NOT NULL DEFAULT '{}'");
 ensureColumn('email_messages', 'in_reply_to', 'TEXT');
 ensureColumn('email_messages', 'message_header_id', 'TEXT');
+ensureColumn('email_messages', 'attachments_json', "TEXT NOT NULL DEFAULT '[]'");
 
 db.exec('CREATE INDEX IF NOT EXISTS idx_email_threads_candidate ON email_threads(candidate_id, last_message_at)');
 db.exec('CREATE INDEX IF NOT EXISTS idx_email_threads_unread ON email_threads(unread, last_message_at)');

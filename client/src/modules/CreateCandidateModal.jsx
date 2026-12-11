@@ -1,0 +1,257 @@
+import { useCallback, useEffect, useState } from 'react';
+import { X, UserPlus, Loader2, Sparkles, FileText, AlertTriangle } from 'lucide-react';
+import api from '../api';
+
+function formatSize(bytes) {
+  if (!bytes) return '';
+  if (bytes < 1024) return `${bytes}B`;
+  if (bytes < 1024 * 1024) return `${Math.round(bytes / 1024)}KB`;
+  return `${(bytes / 1024 / 1024).toFixed(1)}MB`;
+}
+
+function isLikelyResume(att) {
+  const name = String(att.filename || '').toLowerCase();
+  const mime = String(att.mimeType || '').toLowerCase();
+  if (mime.includes('pdf') || mime.includes('msword') || mime.includes('officedocument.wordprocessing')) return true;
+  return /\.(pdf|docx?|rtf|odt)$/.test(name);
+}
+
+export default function CreateCandidateModal({ threadId, onClose, onCreated }) {
+  const [phase, setPhase] = useState('parsing'); // parsing | review | saving
+  const [draft, setDraft] = useState({ name: '', email: '', phone: '' });
+  const [parsedMeta, setParsedMeta] = useState(null);
+  const [attachments, setAttachments] = useState([]);
+  const [tracks, setTracks] = useState([]);
+  const [positions, setPositions] = useState([]);
+  const [trackId, setTrackId] = useState('');
+  const [positionId, setPositionId] = useState('');
+  const [selectedAttachment, setSelectedAttachment] = useState(null);
+  const [error, setError] = useState('');
+
+  const loadBoardMeta = useCallback(async () => {
+    try {
+      const { data } = await api.get('/api/onboarding');
+      setTracks(data.tracks || []);
+      setPositions(data.positions || []);
+    } catch (_) {
+      // Non-fatal — user can still type a name
+    }
+  }, []);
+
+  const runParse = useCallback(async () => {
+    setPhase('parsing');
+    setError('');
+    try {
+      const { data } = await api.post(`/api/onboarding/inbox/threads/${encodeURIComponent(threadId)}/parse-for-candidate`);
+      setParsedMeta(data);
+      setDraft({
+        name: data.draft?.name || '',
+        email: data.draft?.email || '',
+        phone: data.draft?.phone || '',
+      });
+      setAttachments(data.attachments || []);
+      const likely = (data.attachments || []).find(isLikelyResume);
+      setSelectedAttachment(likely ? `${likely.messageId}:${likely.attachmentId}` : '');
+      setPhase('review');
+    } catch (requestError) {
+      setError(requestError.response?.data?.error || 'Could not parse the thread.');
+      setPhase('review');
+    }
+  }, [threadId]);
+
+  useEffect(() => {
+    void loadBoardMeta();
+    void runParse();
+  }, [loadBoardMeta, runParse]);
+
+  const filteredPositions = positions.filter(p => String(p.track_id) === String(trackId));
+
+  // Default to single track if only one exists
+  useEffect(() => {
+    if (tracks.length === 1 && !trackId) setTrackId(String(tracks[0].id));
+  }, [tracks, trackId]);
+  useEffect(() => {
+    if (filteredPositions.length === 1 && !positionId) setPositionId(String(filteredPositions[0].id));
+  }, [filteredPositions, positionId]);
+
+  async function onSubmit() {
+    if (!draft.name.trim()) { setError('Name is required'); return; }
+    if (!trackId || !positionId) { setError('Pick a track and position'); return; }
+    setError('');
+    setPhase('saving');
+    try {
+      let resume = null;
+      if (selectedAttachment) {
+        const [messageId, attachmentId] = selectedAttachment.split(':');
+        const att = attachments.find(a => a.messageId === messageId && a.attachmentId === attachmentId);
+        if (att) {
+          resume = {
+            messageId,
+            attachmentId,
+            filename: att.filename,
+            mimeType: att.mimeType,
+          };
+        }
+      }
+      const { data } = await api.post(`/api/onboarding/inbox/threads/${encodeURIComponent(threadId)}/create-candidate`, {
+        name: draft.name.trim(),
+        email: draft.email.trim(),
+        phone: draft.phone.trim(),
+        trackId: Number(trackId),
+        positionId: Number(positionId),
+        resume,
+      });
+      onCreated?.(data);
+    } catch (requestError) {
+      const msg = requestError.response?.data?.error || 'Could not create candidate.';
+      setError(msg);
+      setPhase('review');
+    }
+  }
+
+  const sourceLabel = parsedMeta?.source;
+  const usedAi = parsedMeta?.needsAi;
+
+  return (
+    <div className="onboarding-modal-backdrop" onMouseDown={(e) => {
+      if (e.target === e.currentTarget && phase !== 'saving') onClose?.();
+    }}>
+      <div className="onboarding-modal ccm" role="dialog" aria-labelledby="ccm-title">
+        <header>
+          <div>
+            <span>NEW CANDIDATE FROM INBOX</span>
+            <h2 id="ccm-title">Create candidate from thread</h2>
+          </div>
+          <button type="button" aria-label="Close" onClick={onClose} disabled={phase === 'saving'}>
+            <X size={19} />
+          </button>
+        </header>
+
+        {phase === 'parsing' && (
+          <div className="ccm-parsing">
+            <Loader2 size={24} className="spin" />
+            <p>{usedAi === false ? 'Reading sender details…' : 'Extracting applicant details with AI…'}</p>
+          </div>
+        )}
+
+        {phase !== 'parsing' && (
+          <>
+            {parsedMeta && (
+              <div className="ccm-source">
+                {usedAi ? (
+                  <><Sparkles size={13} /> Parsed from <strong>{sourceLabel}</strong> using AI ·
+                    confidence <em>{parsedMeta.draft?.confidence || 'n/a'}</em></>
+                ) : (
+                  <>Sender details used directly (<strong>{sourceLabel}</strong>)</>
+                )}
+              </div>
+            )}
+
+            {error && (
+              <div className="interview-modal-alert" role="alert">
+                <AlertTriangle size={14} /> {error}
+              </div>
+            )}
+
+            {parsedMeta?.existingCandidateId && (
+              <div className="interview-modal-alert" role="alert">
+                <AlertTriangle size={14} /> This thread is already linked to candidate {parsedMeta.existingCandidateName || `#${parsedMeta.existingCandidateId}`}. Creating a new one will not work.
+              </div>
+            )}
+
+            <label>Full name
+              <input
+                required
+                autoFocus
+                value={draft.name}
+                onChange={e => setDraft(d => ({ ...d, name: e.target.value }))}
+              />
+            </label>
+            <label>Email
+              <input
+                type="email"
+                value={draft.email}
+                onChange={e => setDraft(d => ({ ...d, email: e.target.value }))}
+              />
+            </label>
+            <label>Phone
+              <input
+                type="tel"
+                value={draft.phone}
+                onChange={e => setDraft(d => ({ ...d, phone: e.target.value }))}
+              />
+            </label>
+
+            <div className="onboarding-form-row">
+              <label>Track
+                <select required value={trackId} onChange={e => { setTrackId(e.target.value); setPositionId(''); }}>
+                  <option value="">Select track</option>
+                  {tracks.map(t => <option key={t.id} value={t.id}>{t.name}</option>)}
+                </select>
+              </label>
+              <label>Position
+                <select required value={positionId} onChange={e => setPositionId(e.target.value)} disabled={!trackId}>
+                  <option value="">Select position</option>
+                  {filteredPositions.map(p => <option key={p.id} value={p.id}>{p.name}</option>)}
+                </select>
+              </label>
+            </div>
+
+            {parsedMeta?.draft?.position_hint && (
+              <p className="ccm-hint">AI suggested position: <strong>{parsedMeta.draft.position_hint}</strong></p>
+            )}
+
+            <div className="ccm-attachments">
+              <div className="ccm-attachments-head">
+                <FileText size={13} /> Attachments ({attachments.length})
+              </div>
+              {attachments.length === 0 && <p className="ccm-muted">No attachments on this thread.</p>}
+              {attachments.length > 0 && (
+                <>
+                  <label className="ccm-attach-row">
+                    <input
+                      type="radio"
+                      name="ccm-resume"
+                      checked={selectedAttachment === ''}
+                      onChange={() => setSelectedAttachment('')}
+                    />
+                    <span>Skip — no resume</span>
+                  </label>
+                  {attachments.map(att => {
+                    const key = `${att.messageId}:${att.attachmentId}`;
+                    return (
+                      <label key={key} className={`ccm-attach-row ${isLikelyResume(att) ? 'is-likely' : ''}`}>
+                        <input
+                          type="radio"
+                          name="ccm-resume"
+                          checked={selectedAttachment === key}
+                          onChange={() => setSelectedAttachment(key)}
+                        />
+                        <span className="ccm-attach-name">{att.filename || '(unnamed)'}</span>
+                        <span className="ccm-attach-meta">{att.mimeType} · {formatSize(att.size)}</span>
+                      </label>
+                    );
+                  })}
+                </>
+              )}
+            </div>
+
+            <footer>
+              <button type="button" className="onboarding-cancel" onClick={onClose} disabled={phase === 'saving'}>
+                Cancel
+              </button>
+              <button
+                type="button"
+                className="onboarding-add"
+                onClick={onSubmit}
+                disabled={phase === 'saving' || Boolean(parsedMeta?.existingCandidateId)}
+              >
+                <UserPlus size={14} /> {phase === 'saving' ? 'Creating…' : 'Create candidate'}
+              </button>
+            </footer>
+          </>
+        )}
+      </div>
+    </div>
+  );
+}

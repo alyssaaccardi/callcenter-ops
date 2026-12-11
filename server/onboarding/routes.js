@@ -6,6 +6,8 @@ const { db } = require('./db');
 const templates = require('./templates');
 const google = require('./services/google');
 const gmail = require('./services/gmail');
+const emailParser = require('./services/email-parser');
+const resumeStorage = require('./services/resume-storage');
 
 const router = express.Router();
 const STAGES = ['New', 'Rejected', 'Call for Interview', 'Interview Set', 'Training Scheduled'];
@@ -810,6 +812,141 @@ router.post('/inbox/threads/:id/read', async (req, res) => {
   } catch (error) {
     console.error('[onboarding] markRead failed:', error.message);
     res.status(502).json({ error: error.message || 'Mark read failed' });
+  }
+});
+
+router.post('/inbox/threads/:id/parse-for-candidate', async (req, res) => {
+  const threadId = String(req.params.id);
+  const thread = gmail.getThreadFromCache(threadId);
+  if (!thread) return res.status(404).json({ error: 'Thread not found in cache' });
+  try {
+    const parsed = await emailParser.parseThreadForCandidate(thread);
+    res.json({
+      ...parsed,
+      threadSubject: thread.subject,
+      existingCandidateId: thread.candidateId,
+      existingCandidateName: thread.candidateName,
+    });
+  } catch (error) {
+    console.error('[onboarding] parse-for-candidate failed:', error.message);
+    res.status(500).json({ error: error.message || 'Parse failed' });
+  }
+});
+
+router.post('/inbox/threads/:id/create-candidate', async (req, res) => {
+  const threadId = String(req.params.id);
+  const thread = gmail.getThreadFromCache(threadId);
+  if (!thread) return res.status(404).json({ error: 'Thread not found in cache' });
+  if (thread.candidateId) {
+    return res.status(409).json({ error: 'This thread is already linked to a candidate.', candidateId: thread.candidateId });
+  }
+
+  const { name, email, phone, trackId, positionId, resume } = req.body || {};
+  const candidateName = typeof name === 'string' ? name.trim() : '';
+  if (!candidateName) return res.status(400).json({ error: 'Candidate name is required' });
+  const parsedTrackId = Number(trackId);
+  const parsedPositionId = Number(positionId);
+  if (!Number.isInteger(parsedTrackId) || !Number.isInteger(parsedPositionId)) {
+    return res.status(400).json({ error: 'Select a valid track and position' });
+  }
+  const track = db.prepare('SELECT id FROM tracks WHERE id = ? AND active = 1').get(parsedTrackId);
+  const position = db.prepare('SELECT id FROM positions WHERE id = ? AND track_id = ? AND active = 1')
+    .get(parsedPositionId, parsedTrackId);
+  if (!track || !position) return res.status(400).json({ error: 'Select a valid track and position' });
+
+  const user = actor(req);
+
+  // Create candidate first so we have the ID for the resume key
+  let candidateId;
+  try {
+    const create = db.transaction(() => {
+      const result = db.prepare(`
+        INSERT INTO candidates
+          (track_id, position_id, name, email, phone, source, application_token, stage)
+        VALUES (?, ?, ?, ?, ?, 'inbox', ?, 'New')
+      `).run(
+        track.id, position.id, candidateName,
+        String(email || '').trim().toLowerCase(),
+        String(phone || '').trim(),
+        crypto.randomUUID(),
+      );
+      db.prepare(`
+        INSERT INTO stage_history (candidate_id, from_stage, to_stage, changed_by)
+        VALUES (?, NULL, 'New', ?)
+      `).run(result.lastInsertRowid, user);
+      return result.lastInsertRowid;
+    });
+    candidateId = create();
+  } catch (error) {
+    console.error('[onboarding] create candidate failed:', error.message);
+    return res.status(500).json({ error: 'Could not create candidate record.' });
+  }
+
+  // Upload resume if the UI picked one
+  let resumeKey = null;
+  let resumeError = null;
+  if (resume?.messageId && resume?.attachmentId) {
+    try {
+      if (!resumeStorage.isConfigured()) {
+        resumeError = 'Resume storage is not configured (IDRIVE_E2_* env vars missing). Candidate was created without a resume.';
+      } else {
+        const { buffer } = await gmail.getAttachment({
+          messageId: resume.messageId,
+          attachmentId: resume.attachmentId,
+        });
+        const upload = await resumeStorage.uploadResume({
+          candidateId,
+          filename: resume.filename || 'resume',
+          buffer,
+          mimeType: resume.mimeType || 'application/octet-stream',
+        });
+        resumeKey = upload.key;
+        db.prepare('UPDATE candidates SET resume_s3_key = ? WHERE id = ?').run(resumeKey, candidateId);
+      }
+    } catch (error) {
+      console.error('[onboarding] resume upload failed:', error.message);
+      resumeError = error.message || 'Resume upload failed';
+    }
+  }
+
+  // Link thread to the candidate
+  try {
+    db.prepare('UPDATE email_threads SET candidate_id = ? WHERE thread_id = ?').run(candidateId, threadId);
+  } catch (error) {
+    console.error('[onboarding] link thread failed:', error.message);
+  }
+
+  recordActivity(user, 'candidate_from_inbox', 'candidate', candidateId, {
+    name: candidateName,
+    email,
+    source: 'inbox',
+    thread_id: threadId,
+    resume_uploaded: Boolean(resumeKey),
+    resume_error: resumeError,
+  });
+  broadcast({ type: 'refresh' });
+
+  res.status(201).json({
+    candidateId,
+    resumeUploaded: Boolean(resumeKey),
+    resumeError,
+  });
+});
+
+router.get('/candidates/:id/resume', async (req, res) => {
+  const candidateId = Number(req.params.id);
+  if (!Number.isInteger(candidateId)) return res.status(400).json({ error: 'Invalid candidate id' });
+  const row = db.prepare('SELECT resume_s3_key, name FROM candidates WHERE id = ?').get(candidateId);
+  if (!row || !row.resume_s3_key) return res.status(404).json({ error: 'No resume on file' });
+  try {
+    const { body, mimeType } = await resumeStorage.getResumeObject(row.resume_s3_key);
+    const filename = resumeStorage.filenameFromKey(row.resume_s3_key);
+    res.setHeader('Content-Type', mimeType);
+    res.setHeader('Content-Disposition', `inline; filename="${filename}"`);
+    body.pipe(res);
+  } catch (error) {
+    console.error('[onboarding] resume download failed:', error.message);
+    res.status(500).json({ error: 'Could not fetch resume.' });
   }
 });
 

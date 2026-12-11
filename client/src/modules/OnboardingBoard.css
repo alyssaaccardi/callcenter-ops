@@ -99,6 +99,8 @@
 .onboarding-candidate a { color: var(--royal-700); text-decoration: none; }
 .onboarding-tags { display: flex; flex-wrap: wrap; gap: 4px; margin-top: 8px; }
 .onboarding-tags span { padding: 2px 6px; border-radius: 20px; background: var(--royal-050); color: var(--royal-700); font-size: 10px; }
+.onboarding-resume-link { display: inline-flex; align-items: center; gap: 3px; padding: 2px 7px; border-radius: 20px; background: var(--ok-050, #e6f7ea); color: var(--ok-800, #0a5d2a); font: 600 10px var(--font-sans); text-decoration: none; }
+.onboarding-resume-link:hover { background: var(--ok-100, #c4f0d1); }
 .onboarding-move { display: flex; align-items: center; justify-content: space-between; gap: 5px; margin-top: 10px; color: var(--text-muted); font-size: 10px; }
 .onboarding-move select, .onboarding-modal select, .onboarding-modal input { min-width: 0; padding: 7px 8px; border: 1px solid var(--border); border-radius: var(--r-sm); background: var(--surface); color: var(--text); font: inherit; }
 .onboarding-move select { width: 65%; font-size: 10px; }
@@ -349,6 +351,22 @@
   .ib-pane { grid-template-columns: 1fr; }
   .ib-list { max-height: 400px; }
 }
+
+/* Create candidate modal */
+.ccm { width: min(100%, 560px); }
+.ccm-parsing { display: grid; place-items: center; gap: 10px; padding: 32px 0; text-align: center; }
+.ccm-parsing p { margin: 0; color: var(--text-muted); font-size: 13px; }
+.ccm-source { display: inline-flex; align-items: center; gap: 5px; margin-bottom: 14px; padding: 5px 10px; border-radius: 20px; background: var(--royal-050); color: var(--royal-700); font: 600 11px var(--font-sans); }
+.ccm-source em { font-style: normal; text-transform: uppercase; letter-spacing: .05em; }
+.ccm-hint { margin: -6px 0 12px; padding: 7px 10px; border-radius: var(--r-sm); background: var(--surface-sunken); color: var(--text-muted); font-size: 11px; }
+.ccm-muted { color: var(--text-muted); font-size: 12px; margin: 6px 0; }
+.ccm-attachments { margin: 12px 0 10px; padding: 10px 12px; border: 1px solid var(--border); border-radius: var(--r-sm); background: var(--surface-sunken); }
+.ccm-attachments-head { display: flex; align-items: center; gap: 5px; margin-bottom: 8px; color: var(--text-muted); font: 600 11px var(--font-sans); }
+.ccm-attach-row { display: flex; align-items: center; gap: 8px; padding: 5px 0; cursor: pointer; font-size: 12px; }
+.ccm-attach-row.is-likely { font-weight: 600; }
+.ccm-attach-row input { margin: 0; }
+.ccm-attach-name { flex: 1; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+.ccm-attach-meta { color: var(--text-muted); font: 500 10px var(--font-mono); }
 
 @media (max-width: 1050px) {
   .onboarding-calendar-layout { grid-template-columns: 1fr; }

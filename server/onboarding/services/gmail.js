@@ -309,8 +309,24 @@ function getThreadFromCache(threadId) {
       inReplyTo: m.in_reply_to,
       messageHeaderId: m.message_header_id,
       headers: safeJsonObject(m.headers_json),
+      attachments: safeJsonArray(m.attachments_json),
     })),
   };
+}
+
+async function getAttachment({ messageId, attachmentId }) {
+  const oauth = getAuthorizedClient();
+  const gmailClient = sync.makeGmailClient(oauth);
+  const { data } = await gmailClient.users.messages.attachments.get({
+    userId: 'me',
+    messageId,
+    id: attachmentId,
+  });
+  const buffer = Buffer.from(
+    String(data.data).replace(/-/g, '+').replace(/_/g, '/'),
+    'base64',
+  );
+  return { buffer, size: data.size || buffer.length };
 }
 
 function safeJsonArray(str) {
@@ -459,6 +475,7 @@ module.exports = {
   stopSyncLoop,
   listThreadsFromCache,
   getThreadFromCache,
+  getAttachment,
   sendReply,
   archiveThread,
   markRead,
