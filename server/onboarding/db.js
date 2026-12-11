@@ -201,6 +201,16 @@ ensureColumn('email_messages', 'in_reply_to', 'TEXT');
 ensureColumn('email_messages', 'message_header_id', 'TEXT');
 ensureColumn('email_messages', 'attachments_json', "TEXT NOT NULL DEFAULT '[]'");
 
+// Rejection reason captured when a candidate moves to Rejected
+ensureColumn('candidates', 'rejection_reason', 'TEXT');
+ensureColumn('candidates', 'rejection_notes', 'TEXT');
+ensureColumn('candidates', 'merged_into_candidate_id', 'INTEGER');
+
+// Interview outcome recorded when the card leaves Interview Set
+ensureColumn('interviews', 'outcome', 'TEXT');
+ensureColumn('interviews', 'outcome_notes', 'TEXT');
+ensureColumn('interviews', 'outcome_at', 'TEXT');
+
 db.exec('CREATE INDEX IF NOT EXISTS idx_email_threads_candidate ON email_threads(candidate_id, last_message_at)');
 db.exec('CREATE INDEX IF NOT EXISTS idx_email_threads_unread ON email_threads(unread, last_message_at)');
 db.exec('CREATE INDEX IF NOT EXISTS idx_email_messages_outbound ON email_messages(is_outbound, sent_at)');

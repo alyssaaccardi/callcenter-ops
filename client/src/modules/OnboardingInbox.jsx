@@ -1,7 +1,7 @@
 import { useCallback, useEffect, useMemo, useRef, useState } from 'react';
 import {
   Inbox, Mail, AlertTriangle, CheckCircle2, RefreshCw, Link2, Unlink, Settings,
-  Archive, Send, MailOpen, MailMinus, X, UserPlus, User as UserIcon,
+  Archive, Send, MailOpen, MailMinus, X, UserPlus, User as UserIcon, Paperclip,
 } from 'lucide-react';
 import api from '../api';
 import { useAuth } from '../context/AuthContext';
@@ -480,6 +480,24 @@ export default function OnboardingInbox() {
                       />
                     ) : (
                       <pre className="ib-msg-text">{message.bodyText || message.snippet}</pre>
+                    )}
+
+                    {message.attachments?.length > 0 && (
+                      <div className="ib-msg-attachments">
+                        <div className="ib-msg-attachments-head"><Paperclip size={11} /> {message.attachments.length} attachment{message.attachments.length === 1 ? '' : 's'}</div>
+                        <div className="ib-msg-attachments-list">
+                          {message.attachments.map(att => {
+                            const url = `/api/onboarding/inbox/attachments/${encodeURIComponent(message.id)}/${encodeURIComponent(att.attachmentId)}?filename=${encodeURIComponent(att.filename || 'attachment')}&mimeType=${encodeURIComponent(att.mimeType || '')}`;
+                            return (
+                              <a key={att.attachmentId} href={url} target="_blank" rel="noreferrer" className="ib-msg-attachment">
+                                <Paperclip size={11} />
+                                <span>{att.filename || '(unnamed)'}</span>
+                                <span className="ib-msg-attachment-meta">{att.mimeType}</span>
+                              </a>
+                            );
+                          })}
+                        </div>
+                      </div>
                     )}
                   </article>
                 ))}

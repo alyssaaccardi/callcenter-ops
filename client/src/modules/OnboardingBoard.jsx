@@ -4,6 +4,10 @@ import api from '../api';
 import InterviewModal from './InterviewModal';
 import OnboardingCalendar from './OnboardingCalendar';
 import OnboardingInbox from './OnboardingInbox';
+import CandidateDrawer from './CandidateDrawer';
+import OutcomeModal from './OutcomeModal';
+import RejectionModal from './RejectionModal';
+import MergeCandidateModal from './MergeCandidateModal';
 import './OnboardingBoard.css';
 
 const EMPTY_FORM = { name: '', email: '', phone: '', trackId: '', positionId: '' };
@@ -39,6 +43,10 @@ export default function OnboardingBoard() {
   const [saving, setSaving] = useState(false);
   const [draggedId, setDraggedId] = useState(null);
   const [interviewTarget, setInterviewTarget] = useState(null);
+  const [outcomeTarget, setOutcomeTarget] = useState(null);
+  const [rejectionTarget, setRejectionTarget] = useState(null);
+  const [mergeTarget, setMergeTarget] = useState(null);
+  const [drawerCandidateId, setDrawerCandidateId] = useState(null);
   const [view, setView] = useState('board');
   // { candidate, interview?: existing when rescheduling }
 
@@ -105,17 +113,28 @@ export default function OnboardingBoard() {
 
   async function moveCandidate(candidate, stage) {
     setError('');
+    if (stage === candidate.stage) return;
     if (stage === INTERVIEW_STAGE) {
-      // Open interview scheduler instead of moving.
-      // If an interview already exists (shouldn't on "move", but just in case), reschedule it.
       setInterviewTarget({ candidate, interview: candidate.interview || null });
+      return;
+    }
+    if (candidate.stage === INTERVIEW_STAGE && ['Interview Passed', 'No-Show', 'Rejected'].includes(stage)) {
+      setOutcomeTarget({ candidate, interview: candidate.interview || null });
+      return;
+    }
+    if (stage === 'Rejected') {
+      setRejectionTarget({ candidate });
       return;
     }
     try {
       await api.patch(`/api/onboarding/candidates/${candidate.id}/stage`, { stage });
       await loadBoard();
     } catch (requestError) {
-      setError(requestError.response?.data?.error || 'Could not move candidate.');
+      const data = requestError.response?.data;
+      if (data?.code === 'needs_outcome_modal') { setOutcomeTarget({ candidate, interview: candidate.interview || null }); return; }
+      if (data?.code === 'needs_rejection_reason') { setRejectionTarget({ candidate }); return; }
+      if (data?.code === 'needs_interview_passed') { setError('Training can only follow Interview Passed. Record the outcome first.'); return; }
+      setError(data?.error || 'Could not move candidate.');
     }
   }
 
@@ -218,6 +237,10 @@ export default function OnboardingBoard() {
                         setDraggedId(candidate.id);
                       }}
                       onDragEnd={() => setDraggedId(null)}
+                      onClick={event => {
+                        if (event.target.closest('select') || event.target.closest('a') || event.target.closest('button')) return;
+                        setDrawerCandidateId(candidate.id);
+                      }}
                     >
                       <div className="onboarding-candidate-name">
                         <GripVertical size={15} aria-hidden="true" />
@@ -354,6 +377,50 @@ export default function OnboardingBoard() {
           interview={interviewTarget.interview}
           onClose={() => setInterviewTarget(null)}
           onComplete={() => { void loadBoard(); }}
+        />
+      )}
+
+      {outcomeTarget && (
+        <OutcomeModal
+          candidate={outcomeTarget.candidate}
+          interview={outcomeTarget.interview}
+          onClose={() => setOutcomeTarget(null)}
+          onDone={() => { setOutcomeTarget(null); void loadBoard(); }}
+        />
+      )}
+
+      {rejectionTarget && (
+        <RejectionModal
+          candidate={rejectionTarget.candidate}
+          onClose={() => setRejectionTarget(null)}
+          onDone={() => { setRejectionTarget(null); void loadBoard(); }}
+        />
+      )}
+
+      {mergeTarget && (
+        <MergeCandidateModal
+          source={mergeTarget}
+          onClose={() => setMergeTarget(null)}
+          onDone={() => { setMergeTarget(null); setDrawerCandidateId(null); void loadBoard(); }}
+        />
+      )}
+
+      {drawerCandidateId && (
+        <CandidateDrawer
+          candidateId={drawerCandidateId}
+          onClose={() => setDrawerCandidateId(null)}
+          onEditInterview={(candidate, interview) => setInterviewTarget({ candidate, interview })}
+          onCancelInterview={async (interview, candidateName) => {
+            if (!window.confirm(`Cancel the interview for ${candidateName}?`)) return;
+            try {
+              await api.delete(`/api/onboarding/interviews/${interview.id}`);
+              await loadBoard();
+            } catch (err) {
+              setError(err.response?.data?.error || 'Could not cancel the interview.');
+            }
+          }}
+          onOpenMerge={(candidate) => setMergeTarget(candidate)}
+          onRecordOutcome={(candidate, interview) => setOutcomeTarget({ candidate, interview })}
         />
       )}
     </section>

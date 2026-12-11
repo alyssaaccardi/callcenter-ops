@@ -1,0 +1,295 @@
+import { useCallback, useEffect, useMemo, useState } from 'react';
+import {
+  X, Edit2, Save, Trash2, Merge, FileText, Calendar, Video, Mail,
+  Clock, User as UserIcon, AlertTriangle, CheckCircle2, Users,
+} from 'lucide-react';
+import api from '../api';
+
+const STAGE_COLORS = {
+  'New':                'var(--surface-sunken)',
+  'Call for Interview': 'var(--royal-050)',
+  'Interview Set':      'var(--royal-050)',
+  'Interview Passed':   'var(--ok-050, #e6f7ea)',
+  'Training Scheduled': 'var(--ok-050, #e6f7ea)',
+  'No-Show':            'var(--warn-050, #fff7e6)',
+  'Unresponsive':       'var(--warn-050, #fff7e6)',
+  'Withdrawn':          'var(--surface-sunken)',
+  'Rejected':           'var(--crit-050)',
+};
+
+function fmtDateTime(sqlLike) {
+  if (!sqlLike) return '—';
+  return new Date(`${String(sqlLike).replace(' ', 'T')}Z`).toLocaleString();
+}
+
+function describeAction(action, payload = {}) {
+  switch (action) {
+    case 'candidate_created': return `Added to board`;
+    case 'candidate_from_inbox': return `Created from inbox thread`;
+    case 'candidate_edited': return `Updated candidate details`;
+    case 'candidate_reapplied': return `Re-applied, resume updated`;
+    case 'candidate_merged': return `Merged with ${payload.from?.name || `#${payload.from?.id}`}`;
+    case 'stage_changed':     return `Moved ${payload.from || '—'} → ${payload.to}${payload.rejection_reason ? ` (${payload.rejection_reason})` : ''}`;
+    case 'interview_scheduled':    return `Scheduled interview with ${payload.interviewer || 'unknown'}`;
+    case 'interview_rescheduled':  return `Rescheduled interview`;
+    case 'interview_cancelled':    return `Cancelled interview`;
+    case 'interview_outcome_recorded': return `Interview outcome: ${payload.outcome}`;
+    case 'gmail_reply_sent':       return `Replied to candidate`;
+    default: return action;
+  }
+}
+
+export default function CandidateDrawer({
+  candidateId,
+  onClose,
+  onEditInterview,
+  onCancelInterview,
+  onOpenMerge,
+  onRecordOutcome,
+}) {
+  const [data, setData] = useState(null);
+  const [boardMeta, setBoardMeta] = useState({ tracks: [], positions: [] });
+  const [loading, setLoading] = useState(true);
+  const [error, setError] = useState('');
+  const [editMode, setEditMode] = useState(false);
+  const [form, setForm] = useState({ name: '', email: '', phone: '', trackId: '', positionId: '' });
+  const [saving, setSaving] = useState(false);
+
+  const load = useCallback(async () => {
+    if (!candidateId) return;
+    setLoading(true);
+    try {
+      const [detail, board] = await Promise.all([
+        api.get(`/api/onboarding/candidates/${candidateId}`),
+        api.get('/api/onboarding'),
+      ]);
+      setData(detail.data);
+      setBoardMeta({ tracks: board.data.tracks || [], positions: board.data.positions || [] });
+      setForm({
+        name: detail.data.candidate.name || '',
+        email: detail.data.candidate.email || '',
+        phone: detail.data.candidate.phone || '',
+        trackId: String(detail.data.candidate.track_id || ''),
+        positionId: String(detail.data.candidate.position_id || ''),
+      });
+      setError('');
+    } catch (requestError) {
+      setError(requestError.response?.data?.error || 'Could not load candidate.');
+    } finally {
+      setLoading(false);
+    }
+  }, [candidateId]);
+
+  useEffect(() => { void load(); }, [load]);
+
+  async function onSave() {
+    setSaving(true);
+    setError('');
+    try {
+      await api.patch(`/api/onboarding/candidates/${candidateId}`, {
+        name: form.name.trim(),
+        email: form.email.trim(),
+        phone: form.phone.trim(),
+        trackId: Number(form.trackId),
+        positionId: Number(form.positionId),
+      });
+      setEditMode(false);
+      await load();
+    } catch (requestError) {
+      setError(requestError.response?.data?.error || 'Save failed.');
+    } finally {
+      setSaving(false);
+    }
+  }
+
+  const filteredPositions = useMemo(
+    () => boardMeta.positions.filter(p => String(p.track_id) === form.trackId),
+    [boardMeta.positions, form.trackId],
+  );
+
+  if (!candidateId) return null;
+
+  const candidate = data?.candidate;
+  const interview = data?.interview;
+  const threads = data?.threads || [];
+  const stageHistory = data?.stageHistory || [];
+  const activity = data?.activity || [];
+  const resumeUrl = candidate?.resume_s3_key ? `/api/onboarding/candidates/${candidateId}/resume` : null;
+  const resumeIsPdf = resumeUrl && (/\.pdf$/i.test(candidate?.resume_s3_key || '') || true);
+
+  return (
+    <div className="cdrawer-backdrop" onClick={onClose}>
+      <aside className="cdrawer" onClick={e => e.stopPropagation()} role="dialog" aria-labelledby="cdrawer-title">
+        <header className="cdrawer-head">
+          {!loading && candidate && (
+            <>
+              <div className="cdrawer-head-main">
+                {editMode ? (
+                  <input
+                    className="cdrawer-name-input"
+                    value={form.name}
+                    onChange={e => setForm(f => ({ ...f, name: e.target.value }))}
+                  />
+                ) : (
+                  <h2 id="cdrawer-title">{candidate.name}</h2>
+                )}
+                <span className="cdrawer-stage-chip" style={{ background: STAGE_COLORS[candidate.stage] }}>
+                  {candidate.stage}
+                </span>
+              </div>
+              <div className="cdrawer-head-actions">
+                {editMode ? (
+                  <>
+                    <button type="button" onClick={() => { setEditMode(false); void load(); }}>Cancel</button>
+                    <button type="button" className="primary" onClick={onSave} disabled={saving}>
+                      <Save size={12} /> {saving ? 'Saving…' : 'Save'}
+                    </button>
+                  </>
+                ) : (
+                  <>
+                    <button type="button" onClick={() => setEditMode(true)}><Edit2 size={12} /> Edit</button>
+                    <button type="button" onClick={() => onOpenMerge?.(candidate)}><Merge size={12} /> Merge</button>
+                  </>
+                )}
+                <button type="button" onClick={onClose} title="Close"><X size={16} /></button>
+              </div>
+            </>
+          )}
+        </header>
+
+        {loading && <div className="cdrawer-loading">Loading…</div>}
+        {error && !loading && (
+          <div className="cdrawer-error"><AlertTriangle size={14} /> {error}</div>
+        )}
+
+        {!loading && candidate && (
+          <div className="cdrawer-body">
+            <section className="cdrawer-section">
+              <h3>Contact</h3>
+              {editMode ? (
+                <>
+                  <label>Email<input type="email" value={form.email} onChange={e => setForm(f => ({ ...f, email: e.target.value }))} /></label>
+                  <label>Phone<input type="tel" value={form.phone} onChange={e => setForm(f => ({ ...f, phone: e.target.value }))} /></label>
+                  <div className="cdrawer-grid-2">
+                    <label>Track
+                      <select value={form.trackId} onChange={e => setForm(f => ({ ...f, trackId: e.target.value, positionId: '' }))}>
+                        {boardMeta.tracks.map(t => <option key={t.id} value={t.id}>{t.name}</option>)}
+                      </select>
+                    </label>
+                    <label>Position
+                      <select value={form.positionId} onChange={e => setForm(f => ({ ...f, positionId: e.target.value }))}>
+                        <option value="">Select</option>
+                        {filteredPositions.map(p => <option key={p.id} value={p.id}>{p.name}</option>)}
+                      </select>
+                    </label>
+                  </div>
+                </>
+              ) : (
+                <dl className="cdrawer-dl">
+                  <dt>Email</dt><dd>{candidate.email ? <a href={`mailto:${candidate.email}`}>{candidate.email}</a> : '—'}</dd>
+                  <dt>Phone</dt><dd>{candidate.phone || '—'}</dd>
+                  <dt>Track</dt><dd>{candidate.track}</dd>
+                  <dt>Position</dt><dd>{candidate.position}</dd>
+                  <dt>Source</dt><dd>{candidate.source || 'manual'}</dd>
+                  {candidate.rejection_reason && (
+                    <>
+                      <dt>Rejection reason</dt>
+                      <dd>
+                        <strong>{candidate.rejection_reason}</strong>
+                        {candidate.rejection_notes ? <><br /><span className="cdrawer-muted">{candidate.rejection_notes}</span></> : null}
+                      </dd>
+                    </>
+                  )}
+                </dl>
+              )}
+            </section>
+
+            {candidate.stage === 'Interview Set' && interview && (
+              <section className="cdrawer-section">
+                <h3>Interview</h3>
+                <div className="cdrawer-interview">
+                  <div><Calendar size={13} /> {fmtDateTime(interview.start_at)}</div>
+                  {interview.interviewer_name && <div><UserIcon size={13} /> {interview.interviewer_name}</div>}
+                  {interview.meet_link && (
+                    <div><Video size={13} /> <a href={interview.meet_link} target="_blank" rel="noreferrer">Join Meet</a></div>
+                  )}
+                  <div className="cdrawer-interview-actions">
+                    <button type="button" onClick={() => onEditInterview?.(candidate, interview)}>Reschedule</button>
+                    <button type="button" className="danger" onClick={() => onCancelInterview?.(interview, candidate.name)}>Cancel</button>
+                    <button type="button" className="primary" onClick={() => onRecordOutcome?.(candidate, interview)}>Record outcome</button>
+                  </div>
+                </div>
+              </section>
+            )}
+
+            {resumeUrl && (
+              <section className="cdrawer-section">
+                <h3>Resume</h3>
+                {resumeIsPdf ? (
+                  <iframe title="Resume" src={resumeUrl} className="cdrawer-resume-pdf" />
+                ) : (
+                  <a className="cdrawer-resume-link" href={resumeUrl} target="_blank" rel="noreferrer">
+                    <FileText size={14} /> Download resume
+                  </a>
+                )}
+              </section>
+            )}
+
+            {threads.length > 0 && (
+              <section className="cdrawer-section">
+                <h3>Email threads ({threads.length})</h3>
+                <div className="cdrawer-threads">
+                  {threads.map(t => (
+                    <article key={t.thread_id} className={`cdrawer-thread${t.unread ? ' is-unread' : ''}`}>
+                      <div className="cdrawer-thread-top">
+                        <strong>{t.subject || '(no subject)'}</strong>
+                        <span>{fmtDateTime(t.last_message_at)}</span>
+                      </div>
+                      <div className="cdrawer-thread-meta">{t.from_address}</div>
+                      <div className="cdrawer-thread-snippet">{t.snippet}</div>
+                      {t.needs_reply === 1 && <span className="cdrawer-chip is-warn">Awaiting reply</span>}
+                    </article>
+                  ))}
+                </div>
+              </section>
+            )}
+
+            {stageHistory.length > 0 && (
+              <section className="cdrawer-section">
+                <h3>Stage history</h3>
+                <ol className="cdrawer-timeline">
+                  {stageHistory.map(s => (
+                    <li key={s.id}>
+                      <div className="cdrawer-timeline-dot" />
+                      <div>
+                        <strong>{s.from_stage || 'Created'} → {s.to_stage}</strong>
+                        <div className="cdrawer-muted">{s.changed_by} · {fmtDateTime(s.created_at)}</div>
+                      </div>
+                    </li>
+                  ))}
+                </ol>
+              </section>
+            )}
+
+            {activity.length > 0 && (
+              <section className="cdrawer-section">
+                <h3>Activity</h3>
+                <ol className="cdrawer-timeline">
+                  {activity.map(a => (
+                    <li key={a.id}>
+                      <div className="cdrawer-timeline-dot" />
+                      <div>
+                        {describeAction(a.action, a.payload)}
+                        <div className="cdrawer-muted">{a.user} · {fmtDateTime(a.created_at)}</div>
+                      </div>
+                    </li>
+                  ))}
+                </ol>
+              </section>
+            )}
+          </div>
+        )}
+      </aside>
+    </div>
+  );
+}

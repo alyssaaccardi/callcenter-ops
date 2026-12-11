@@ -10,7 +10,27 @@ const emailParser = require('./services/email-parser');
 const resumeStorage = require('./services/resume-storage');
 
 const router = express.Router();
-const STAGES = ['New', 'Rejected', 'Call for Interview', 'Interview Set', 'Training Scheduled'];
+const STAGES = [
+  'New',
+  'Call for Interview',
+  'Interview Set',
+  'Interview Passed',
+  'Training Scheduled',
+  'No-Show',
+  'Unresponsive',
+  'Withdrawn',
+  'Rejected',
+];
+const REJECTION_REASONS = [
+  'Failed interview',
+  'Not qualified',
+  'Salary mismatch',
+  'Schedule conflict',
+  'Lost contact',
+  'Withdrew',
+  'Duplicate',
+  'Other',
+];
 const ONBOARDING_USER_ROLES = new Set(['super_admin', 'onboarding']);
 const USERS_FILE = path.join(__dirname, '..', '..', 'users.json');
 const APPLICATION_BASE_URL = process.env.ONBOARDING_APP_BASE_URL || 'https://ops.answeringlegal.com';
@@ -112,6 +132,7 @@ function getBoard() {
     FROM candidates c
     JOIN tracks t ON t.id = c.track_id
     JOIN positions p ON p.id = c.position_id
+    WHERE c.merged_into_candidate_id IS NULL
     ORDER BY c.created_at DESC, c.id DESC
   `).all();
 
@@ -170,10 +191,138 @@ router.get('/candidates/:id', (req, res) => {
   }
   const candidate = fetchCandidate(candidateId);
   if (!candidate) return res.status(404).json({ error: 'Candidate not found' });
+
+  const activeInterview = fetchActiveInterview(candidateId);
+  const allInterviews = db.prepare(`
+    SELECT id, calendar_event_id, meet_link, start_at, end_at,
+           interviewer_name, interviewer_email, notes,
+           outcome, outcome_notes, outcome_at, status, created_at
+    FROM interviews WHERE candidate_id = ? ORDER BY start_at DESC
+  `).all(candidateId);
+  const stageHistory = db.prepare(`
+    SELECT id, from_stage, to_stage, changed_by, created_at
+    FROM stage_history WHERE candidate_id = ? ORDER BY id DESC
+  `).all(candidateId);
+  const threads = db.prepare(`
+    SELECT thread_id, subject, snippet, from_address, last_message_at,
+           unread, message_count, needs_reply
+    FROM email_threads
+    WHERE candidate_id = ?
+    ORDER BY last_message_at DESC
+  `).all(candidateId);
+  const activity = db.prepare(`
+    SELECT id, user, action, target_type, target_id, payload_json, created_at
+    FROM activity_log
+    WHERE target_type = 'candidate' AND target_id = ?
+    ORDER BY id DESC LIMIT 50
+  `).all(String(candidateId)).map(row => ({ ...row, payload: JSON.parse(row.payload_json) }));
+
   res.json({
     candidate,
-    interview: fetchActiveInterview(candidateId),
+    interview: activeInterview,
+    interviews: allInterviews,
+    stageHistory,
+    threads,
+    activity,
   });
+});
+
+router.patch('/candidates/:id', (req, res) => {
+  const candidateId = Number(req.params.id);
+  if (!Number.isInteger(candidateId)) return res.status(400).json({ error: 'Invalid candidate id' });
+  const candidate = db.prepare('SELECT * FROM candidates WHERE id = ?').get(candidateId);
+  if (!candidate) return res.status(404).json({ error: 'Candidate not found' });
+
+  const { name, email, phone, trackId, positionId } = req.body || {};
+  const fields = [];
+  const values = [];
+  if (typeof name === 'string' && name.trim()) { fields.push('name = ?'); values.push(name.trim()); }
+  if (typeof email === 'string') { fields.push('email = ?'); values.push(email.trim().toLowerCase()); }
+  if (typeof phone === 'string') { fields.push('phone = ?'); values.push(phone.trim()); }
+  if (Number.isInteger(Number(trackId))) { fields.push('track_id = ?'); values.push(Number(trackId)); }
+  if (Number.isInteger(Number(positionId))) { fields.push('position_id = ?'); values.push(Number(positionId)); }
+  if (!fields.length) return res.status(400).json({ error: 'Nothing to update' });
+
+  fields.push("updated_at = datetime('now')");
+  values.push(candidateId);
+  try {
+    db.prepare(`UPDATE candidates SET ${fields.join(', ')} WHERE id = ?`).run(...values);
+    recordActivity(actor(req), 'candidate_edited', 'candidate', candidateId, { name: candidate.name });
+    broadcast({ type: 'refresh' });
+    res.json({ ok: true });
+  } catch (error) {
+    console.error('[onboarding] candidate update failed:', error.message);
+    res.status(500).json({ error: 'Could not update candidate.' });
+  }
+});
+
+router.post('/candidates/:id/merge-into', async (req, res) => {
+  const sourceId = Number(req.params.id);
+  const targetId = Number(req.body?.targetId);
+  if (!Number.isInteger(sourceId) || !Number.isInteger(targetId) || sourceId === targetId) {
+    return res.status(400).json({ error: 'Source and target candidate ids must differ.' });
+  }
+  const source = db.prepare('SELECT * FROM candidates WHERE id = ?').get(sourceId);
+  const target = db.prepare('SELECT * FROM candidates WHERE id = ?').get(targetId);
+  if (!source || !target) return res.status(404).json({ error: 'Candidate not found' });
+
+  const user = actor(req);
+  try {
+    const tx = db.transaction(() => {
+      // Reassign all email threads
+      db.prepare('UPDATE email_threads SET candidate_id = ? WHERE candidate_id = ?').run(targetId, sourceId);
+      // Reassign interviews (they stay under the target)
+      db.prepare('UPDATE interviews SET candidate_id = ? WHERE candidate_id = ?').run(targetId, sourceId);
+      // Promote resume if target lacks one
+      if (!target.resume_s3_key && source.resume_s3_key) {
+        db.prepare('UPDATE candidates SET resume_s3_key = ? WHERE id = ?').run(source.resume_s3_key, targetId);
+      }
+      // Copy stage history (prefixed) into target so the audit trail stays
+      db.prepare(`
+        INSERT INTO stage_history (candidate_id, from_stage, to_stage, changed_by, created_at)
+        SELECT ?, from_stage, to_stage, 'merged:' || changed_by, created_at
+        FROM stage_history WHERE candidate_id = ?
+      `).run(targetId, sourceId);
+      // Soft-delete source: mark as merged_into and move to Withdrawn so the card leaves the active board
+      db.prepare(`
+        UPDATE candidates SET merged_into_candidate_id = ?, stage = 'Withdrawn',
+          updated_at = datetime('now')
+        WHERE id = ?
+      `).run(targetId, sourceId);
+      recordActivity(user, 'candidate_merged', 'candidate', targetId, {
+        from: { id: sourceId, name: source.name },
+        into: { id: targetId, name: target.name },
+      });
+    });
+    tx();
+    broadcast({ type: 'refresh' });
+    res.json({ ok: true, mergedInto: targetId });
+  } catch (error) {
+    console.error('[onboarding] merge failed:', error.message);
+    res.status(500).json({ error: 'Merge failed.' });
+  }
+});
+
+router.get('/candidates-list', (req, res) => {
+  const search = typeof req.query.q === 'string' ? req.query.q.trim() : '';
+  const excludeId = Number(req.query.exclude) || 0;
+  let rows;
+  if (search) {
+    const like = `%${search.toLowerCase()}%`;
+    rows = db.prepare(`
+      SELECT id, name, email, phone, stage FROM candidates
+      WHERE id != ? AND merged_into_candidate_id IS NULL AND
+        (LOWER(name) LIKE ? OR LOWER(email) LIKE ? OR phone LIKE ?)
+      ORDER BY name ASC LIMIT 20
+    `).all(excludeId, like, like, like);
+  } else {
+    rows = db.prepare(`
+      SELECT id, name, email, phone, stage FROM candidates
+      WHERE id != ? AND merged_into_candidate_id IS NULL
+      ORDER BY name ASC LIMIT 20
+    `).all(excludeId);
+  }
+  res.json({ candidates: rows });
 });
 
 router.post('/candidates', (req, res) => {
@@ -226,46 +375,150 @@ router.post('/candidates', (req, res) => {
 
 router.patch('/candidates/:id/stage', (req, res) => {
   const candidateId = Number(req.params.id);
-  const { stage } = req.body || {};
+  const { stage, rejectionReason, rejectionNotes } = req.body || {};
   if (!Number.isInteger(candidateId) || candidateId < 1) {
     return res.status(400).json({ error: 'Invalid candidate id' });
   }
   if (!STAGES.includes(stage)) return res.status(400).json({ error: 'Invalid candidate stage' });
+
+  const candidate = db.prepare('SELECT id, name, stage FROM candidates WHERE id = ?').get(candidateId);
+  if (!candidate) return res.status(404).json({ error: 'Candidate not found' });
+  if (candidate.stage === stage) return res.json({ ok: true });
+
+  // Gatekeep: Interview Set must go through the interview scheduler
   if (stage === 'Interview Set') {
     return res.status(409).json({
       error: 'Use the interview scheduler to move a candidate to Interview Set.',
       code: 'needs_interview_modal',
     });
   }
+  // Gatekeep: outcome stages triggered from Interview Set go through the outcome modal
+  if (candidate.stage === 'Interview Set' && ['Interview Passed', 'No-Show', 'Rejected'].includes(stage)) {
+    return res.status(409).json({
+      error: 'Use the outcome recorder to move a candidate out of Interview Set.',
+      code: 'needs_outcome_modal',
+    });
+  }
+  // Gatekeep: Training Scheduled only reachable from Interview Passed
+  if (stage === 'Training Scheduled' && candidate.stage !== 'Interview Passed') {
+    return res.status(409).json({
+      error: 'A candidate must pass their interview before training is scheduled.',
+      code: 'needs_interview_passed',
+    });
+  }
+  // Gatekeep: rejection reason required when moving to Rejected
+  if (stage === 'Rejected' && !String(rejectionReason || '').trim()) {
+    return res.status(409).json({
+      error: 'A rejection reason is required when moving a candidate to Rejected.',
+      code: 'needs_rejection_reason',
+      reasons: REJECTION_REASONS,
+    });
+  }
+  if (stage === 'Rejected' && !REJECTION_REASONS.includes(String(rejectionReason))) {
+    return res.status(400).json({ error: 'Pick a valid rejection reason.', reasons: REJECTION_REASONS });
+  }
 
   const user = actor(req);
-  const update = db.transaction(() => {
-    const candidate = db.prepare('SELECT id, name, stage FROM candidates WHERE id = ?').get(candidateId);
-    if (!candidate) return false;
-    if (candidate.stage === stage) return true;
-
-    db.prepare("UPDATE candidates SET stage = ?, updated_at = datetime('now') WHERE id = ?")
-      .run(stage, candidateId);
-    db.prepare(`
-      INSERT INTO stage_history (candidate_id, from_stage, to_stage, changed_by)
-      VALUES (?, ?, ?, ?)
-    `).run(candidateId, candidate.stage, stage, user);
-    recordActivity(user, 'stage_changed', 'candidate', candidateId, {
-      name: candidate.name,
-      from: candidate.stage,
-      to: stage,
-    });
-    return true;
-  });
-
   try {
-    if (!update()) return res.status(404).json({ error: 'Candidate not found' });
+    const update = db.transaction(() => {
+      db.prepare("UPDATE candidates SET stage = ?, updated_at = datetime('now') WHERE id = ?")
+        .run(stage, candidateId);
+      if (stage === 'Rejected') {
+        db.prepare('UPDATE candidates SET rejection_reason = ?, rejection_notes = ? WHERE id = ?')
+          .run(String(rejectionReason), String(rejectionNotes || '').trim() || null, candidateId);
+      }
+      db.prepare(`
+        INSERT INTO stage_history (candidate_id, from_stage, to_stage, changed_by)
+        VALUES (?, ?, ?, ?)
+      `).run(candidateId, candidate.stage, stage, user);
+      recordActivity(user, 'stage_changed', 'candidate', candidateId, {
+        name: candidate.name,
+        from: candidate.stage,
+        to: stage,
+        rejection_reason: stage === 'Rejected' ? rejectionReason : undefined,
+      });
+    });
+    update();
     broadcast({ type: 'refresh' });
     res.json({ ok: true });
   } catch (error) {
     console.error('[onboarding] Failed to update candidate stage:', error.message);
     res.status(500).json({ error: 'Could not update candidate stage' });
   }
+});
+
+router.post('/candidates/:id/outcome', async (req, res) => {
+  const candidateId = Number(req.params.id);
+  if (!Number.isInteger(candidateId)) return res.status(400).json({ error: 'Invalid candidate id' });
+  const candidate = db.prepare('SELECT id, name, stage FROM candidates WHERE id = ?').get(candidateId);
+  if (!candidate) return res.status(404).json({ error: 'Candidate not found' });
+  if (candidate.stage !== 'Interview Set') {
+    return res.status(409).json({ error: 'Candidate is not currently in Interview Set.' });
+  }
+
+  const { outcome, rejectionReason, rejectionNotes, notes } = req.body || {};
+  const outcomeMap = {
+    passed:     'Interview Passed',
+    no_show:    'No-Show',
+    not_a_fit:  'Rejected',
+  };
+  const nextStage = outcomeMap[outcome];
+  if (!nextStage) return res.status(400).json({ error: 'Invalid outcome', outcomes: Object.keys(outcomeMap) });
+
+  if (nextStage === 'Rejected') {
+    if (!String(rejectionReason || '').trim()) {
+      return res.status(409).json({
+        error: 'A rejection reason is required.',
+        code: 'needs_rejection_reason',
+        reasons: REJECTION_REASONS,
+      });
+    }
+    if (!REJECTION_REASONS.includes(String(rejectionReason))) {
+      return res.status(400).json({ error: 'Pick a valid rejection reason.', reasons: REJECTION_REASONS });
+    }
+  }
+
+  const user = actor(req);
+  try {
+    const tx = db.transaction(() => {
+      // Mark the active interview with the outcome
+      const activeInterview = fetchActiveInterview(candidateId);
+      if (activeInterview) {
+        db.prepare(`
+          UPDATE interviews
+          SET outcome = ?, outcome_notes = ?, outcome_at = datetime('now')
+          WHERE id = ?
+        `).run(outcome, String(notes || '').trim() || null, activeInterview.id);
+      }
+      db.prepare("UPDATE candidates SET stage = ?, updated_at = datetime('now') WHERE id = ?")
+        .run(nextStage, candidateId);
+      if (nextStage === 'Rejected') {
+        db.prepare('UPDATE candidates SET rejection_reason = ?, rejection_notes = ? WHERE id = ?')
+          .run(String(rejectionReason), String(rejectionNotes || '').trim() || null, candidateId);
+      }
+      db.prepare(`
+        INSERT INTO stage_history (candidate_id, from_stage, to_stage, changed_by)
+        VALUES (?, 'Interview Set', ?, ?)
+      `).run(candidateId, nextStage, user);
+      recordActivity(user, 'interview_outcome_recorded', 'candidate', candidateId, {
+        name: candidate.name,
+        outcome,
+        next_stage: nextStage,
+        rejection_reason: rejectionReason || undefined,
+        interview_id: activeInterview?.id,
+      });
+    });
+    tx();
+    broadcast({ type: 'refresh' });
+    res.json({ ok: true, nextStage });
+  } catch (error) {
+    console.error('[onboarding] outcome record failed:', error.message);
+    res.status(500).json({ error: 'Could not record outcome.' });
+  }
+});
+
+router.get('/rejection-reasons', (req, res) => {
+  res.json({ reasons: REJECTION_REASONS });
 });
 
 // ─── Interview scheduling ───────────────────────────────────────────────────
@@ -1014,6 +1267,22 @@ router.post('/inbox/threads/:id/link-to-candidate', async (req, res) => {
     resumeUploaded: resumeResult.uploaded,
     resumeError: resumeResult.error,
   });
+});
+
+router.get('/inbox/attachments/:messageId/:attachmentId', async (req, res) => {
+  const { messageId, attachmentId } = req.params;
+  const filename = typeof req.query.filename === 'string' ? req.query.filename : 'attachment';
+  const mimeType = typeof req.query.mimeType === 'string' ? req.query.mimeType : 'application/octet-stream';
+  try {
+    const { buffer } = await gmail.getAttachment({ messageId, attachmentId });
+    res.setHeader('Content-Type', mimeType);
+    res.setHeader('Content-Disposition', `inline; filename="${String(filename).replace(/[^\w.\- ]+/g, '_')}"`);
+    res.setHeader('Content-Length', buffer.length);
+    res.send(buffer);
+  } catch (error) {
+    console.error('[onboarding] attachment download failed:', error.message);
+    res.status(500).json({ error: error.message || 'Could not fetch attachment.' });
+  }
 });
 
 router.get('/candidates/:id/resume', async (req, res) => {
