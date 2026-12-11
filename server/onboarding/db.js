@@ -205,6 +205,7 @@ ensureColumn('email_messages', 'attachments_json', "TEXT NOT NULL DEFAULT '[]'")
 ensureColumn('candidates', 'rejection_reason', 'TEXT');
 ensureColumn('candidates', 'rejection_notes', 'TEXT');
 ensureColumn('candidates', 'merged_into_candidate_id', 'INTEGER');
+ensureColumn('candidates', 'followup_sent_at', 'TEXT');
 
 // Interview outcome recorded when the card leaves Interview Set
 ensureColumn('interviews', 'outcome', 'TEXT');

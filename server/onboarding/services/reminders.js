@@ -7,6 +7,11 @@
 
 const { db } = require('../db');
 const gmail = require('./gmail');
+const notifications = require('./notifications');
+
+const UNRESPONSIVE_DAYS = Number(process.env.ONBOARDING_UNRESPONSIVE_DAYS) || 3;
+let consecutiveSendFailures = 0;
+const SEND_FAILURE_THRESHOLD = 5;
 
 const APPLICATION_BASE_URL = process.env.ONBOARDING_APP_BASE_URL || 'https://ops.answeringlegal.com';
 const CHECK_INTERVAL_MS = 60 * 1000;
@@ -227,14 +232,70 @@ async function dispatchTrainingReminders() {
   }
 }
 
+async function autoMoveUnresponsive() {
+  const status = gmail.getConnectionStatus();
+  if (!status.connected) return;
+  const rows = db.prepare(`
+    SELECT c.id, c.name, c.followup_sent_at
+    FROM candidates c
+    WHERE c.stage = 'Call for Interview'
+      AND c.followup_sent_at IS NOT NULL
+      AND c.merged_into_candidate_id IS NULL
+      AND datetime(c.followup_sent_at) <= datetime('now', '-${UNRESPONSIVE_DAYS} days')
+      AND NOT EXISTS (
+        SELECT 1 FROM email_threads t
+        WHERE t.candidate_id = c.id
+          AND datetime(t.last_message_at) > datetime(c.followup_sent_at)
+      )
+      AND NOT EXISTS (
+        SELECT 1 FROM call_attempts ca
+        WHERE ca.candidate_id = c.id
+          AND datetime(ca.created_at) > datetime(c.followup_sent_at)
+      )
+  `).all();
+  for (const row of rows) {
+    try {
+      const tx = db.transaction(() => {
+        db.prepare("UPDATE candidates SET stage = 'Unresponsive', updated_at = datetime('now') WHERE id = ?")
+          .run(row.id);
+        db.prepare(`
+          INSERT INTO stage_history (candidate_id, from_stage, to_stage, changed_by)
+          VALUES (?, 'Call for Interview', 'Unresponsive', 'system')
+        `).run(row.id);
+        db.prepare(`
+          INSERT INTO activity_log (user, action, target_type, target_id, payload_json)
+          VALUES ('system', 'auto_moved_unresponsive', 'candidate', ?, ?)
+        `).run(String(row.id), JSON.stringify({ name: row.name, days: UNRESPONSIVE_DAYS }));
+      });
+      tx();
+      console.log(`[reminders] auto-moved ${row.name} to Unresponsive (no reply ${UNRESPONSIVE_DAYS}d after follow-up)`);
+    } catch (error) {
+      console.error('[reminders] auto-move failed:', error.message);
+    }
+  }
+}
+
 async function tick() {
   if (tickInFlight) return;
   tickInFlight = true;
+  let hadFailure = false;
   try {
     await dispatchInterviewReminders();
     await dispatchTrainingReminders();
+    await autoMoveUnresponsive();
+    consecutiveSendFailures = 0;
   } catch (error) {
+    hadFailure = true;
+    consecutiveSendFailures += 1;
     console.error('[reminders] tick failed:', error.message);
+    if (consecutiveSendFailures === SEND_FAILURE_THRESHOLD) {
+      void notifications.notifySuperAdmins({
+        subject: `Onboarding reminders: ${SEND_FAILURE_THRESHOLD} consecutive send failures`,
+        body: `The reminders dispatcher has failed ${SEND_FAILURE_THRESHOLD} ticks in a row. Last error:\n\n${error.message}\n\nCheck the server logs for details. If this is a transient Gmail API issue it may clear on its own.`,
+        slack: `:rotating_light: Onboarding reminders dispatcher failing — ${SEND_FAILURE_THRESHOLD} consecutive ticks. Last error: ${error.message}`,
+        gmail,
+      });
+    }
   } finally {
     tickInFlight = false;
   }

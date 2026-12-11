@@ -165,10 +165,25 @@ function getBoard() {
   const badgesByCandidate = Object.create(null);
   for (const row of threadBadges) badgesByCandidate[row.candidate_id] = row;
 
+  // Failed-call counts for the follow-up prompt
+  const failedCallStats = db.prepare(`
+    SELECT candidate_id, COUNT(*) AS failed_attempts
+    FROM call_attempts
+    WHERE outcome IN (${FAILED_CALL_OUTCOMES.map(() => '?').join(',')})
+    GROUP BY candidate_id
+  `).all(...FAILED_CALL_OUTCOMES);
+  const failedByCandidate = Object.create(null);
+  for (const row of failedCallStats) failedByCandidate[row.candidate_id] = row.failed_attempts;
+
   for (const c of candidates) {
     const stats = callStatsByCandidate[c.id];
     c.call_attempt_count = stats?.attempts || 0;
     c.last_call_attempt  = stats?.last_attempt || null;
+    c.failed_call_count  = failedByCandidate[c.id] || 0;
+    c.needs_followup     = c.stage === 'Call for Interview'
+                        && c.failed_call_count >= FOLLOWUP_ATTEMPT_THRESHOLD
+                        && !c.followup_sent_at
+                        ? 1 : 0;
     const badges = badgesByCandidate[c.id];
     c.unread_count = badges?.unread_count || 0;
     c.needs_reply_count = badges?.needs_reply_count || 0;
@@ -1396,11 +1411,85 @@ router.get('/candidates/:id/call-attempts', (req, res) => {
   res.json({ attempts: rows });
 });
 
+const FAILED_CALL_OUTCOMES = ['No answer', 'Left voicemail', 'Wrong number'];
+const FOLLOWUP_ATTEMPT_THRESHOLD = Number(process.env.ONBOARDING_FOLLOWUP_THRESHOLD) || 3;
+const FOLLOWUP_UNRESPONSIVE_DAYS = Number(process.env.ONBOARDING_UNRESPONSIVE_DAYS) || 3;
+
 router.get('/call-outcomes', (req, res) => {
   res.json({
     outcomes: ['No answer', 'Left voicemail', 'Wrong number', 'Spoke - scheduling', 'Spoke - not interested'],
-    failedOutcomes: ['No answer', 'Left voicemail', 'Wrong number', 'Spoke - not interested'],
+    failedOutcomes: FAILED_CALL_OUTCOMES,
+    followupThreshold: FOLLOWUP_ATTEMPT_THRESHOLD,
+    unresponsiveDays: FOLLOWUP_UNRESPONSIVE_DAYS,
   });
+});
+
+function buildFollowupTemplate(candidate) {
+  const firstName = String(candidate.name || '').trim().split(/\s+/)[0] || 'there';
+  return {
+    subject: 'We tried to reach you — Answering Legal',
+    body: `Hi ${firstName},
+
+We've tried calling a few times about your application for the ${candidate.position || 'position'} and haven't been able to get through yet. No problem — the best way to connect is by replying to this email with a time that works for you this week.
+
+If your plans have changed and you're no longer interested, just let us know and we'll close out your file.
+
+Thanks,
+Answering Legal Recruiting`,
+  };
+}
+
+router.get('/candidates/:id/followup-preview', (req, res) => {
+  const candidateId = Number(req.params.id);
+  if (!Number.isInteger(candidateId)) return res.status(400).json({ error: 'Invalid candidate id' });
+  const candidate = fetchCandidate(candidateId);
+  if (!candidate) return res.status(404).json({ error: 'Candidate not found' });
+
+  const failedAttempts = db.prepare(`
+    SELECT COUNT(*) AS n FROM call_attempts
+    WHERE candidate_id = ? AND outcome IN (${FAILED_CALL_OUTCOMES.map(() => '?').join(',')})
+  `).get(candidateId, ...FAILED_CALL_OUTCOMES);
+
+  const { subject, body } = buildFollowupTemplate(candidate);
+  res.json({
+    to: candidate.email || '',
+    subject,
+    body,
+    failedAttemptCount: failedAttempts.n,
+    threshold: FOLLOWUP_ATTEMPT_THRESHOLD,
+    alreadySentAt: candidate.followup_sent_at,
+  });
+});
+
+router.post('/candidates/:id/send-followup', async (req, res) => {
+  const candidateId = Number(req.params.id);
+  if (!Number.isInteger(candidateId)) return res.status(400).json({ error: 'Invalid candidate id' });
+  const candidate = fetchCandidate(candidateId);
+  if (!candidate) return res.status(404).json({ error: 'Candidate not found' });
+  if (!candidate.email) return res.status(400).json({ error: 'Candidate has no email on file' });
+
+  const { subject, body } = req.body || {};
+  if (!subject || !body) return res.status(400).json({ error: 'subject and body are required' });
+
+  const user = actor(req);
+  try {
+    const result = await gmail.sendCompose({
+      to: candidate.email,
+      subject: String(subject),
+      body: String(body),
+      sentByUser: user,
+    });
+    db.prepare("UPDATE candidates SET followup_sent_at = datetime('now') WHERE id = ?").run(candidateId);
+    recordActivity(user, 'followup_sent', 'candidate', candidateId, {
+      name: candidate.name,
+      messageId: result.messageId,
+    });
+    broadcast({ type: 'refresh' });
+    res.json({ ok: true, messageId: result.messageId });
+  } catch (error) {
+    console.error('[onboarding] send-followup failed:', error.message);
+    res.status(502).json({ error: error.message || 'Send failed' });
+  }
 });
 
 router.post('/inbox/threads/:id/unread', async (req, res) => {

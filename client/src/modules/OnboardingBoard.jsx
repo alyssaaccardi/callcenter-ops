@@ -9,6 +9,7 @@ import OutcomeModal from './OutcomeModal';
 import RejectionModal from './RejectionModal';
 import MergeCandidateModal from './MergeCandidateModal';
 import LogCallModal from './LogCallModal';
+import FollowUpModal from './FollowUpModal';
 import './OnboardingBoard.css';
 
 const EMPTY_FORM = { name: '', email: '', phone: '', trackId: '', positionId: '' };
@@ -49,6 +50,7 @@ export default function OnboardingBoard() {
   const [mergeTarget, setMergeTarget] = useState(null);
   const [drawerCandidateId, setDrawerCandidateId] = useState(null);
   const [logCallTarget, setLogCallTarget] = useState(null);
+  const [followUpTarget, setFollowUpTarget] = useState(null);
   const [view, setView] = useState('board');
   const [boardFilter, setBoardFilter] = useState('all');
   // { candidate, interview?: existing when rescheduling }
@@ -304,13 +306,25 @@ export default function OnboardingBoard() {
 
                       {stage === 'Call for Interview' && (
                         <div className="onboarding-calls">
-                          <button
-                            type="button"
-                            className="onboarding-log-call-btn"
-                            onClick={e => { e.stopPropagation(); setLogCallTarget(candidate); }}
-                          >
-                            <Phone size={11} /> Log call
-                          </button>
+                          <div style={{ display: 'flex', gap: 5, flexWrap: 'wrap' }}>
+                            <button
+                              type="button"
+                              className="onboarding-log-call-btn"
+                              onClick={e => { e.stopPropagation(); setLogCallTarget(candidate); }}
+                            >
+                              <Phone size={11} /> Log call
+                            </button>
+                            {candidate.needs_followup === 1 && (
+                              <button
+                                type="button"
+                                className="onboarding-followup-btn"
+                                onClick={e => { e.stopPropagation(); setFollowUpTarget(candidate); }}
+                                title={`${candidate.failed_call_count} failed attempts — send follow-up email`}
+                              >
+                                Send follow-up
+                              </button>
+                            )}
+                          </div>
                           {candidate.call_attempt_count > 0 && (
                             <span className="onboarding-calls-meta">
                               {candidate.call_attempt_count} attempt{candidate.call_attempt_count === 1 ? '' : 's'} · last {formatRelative(candidate.last_call_attempt)}
@@ -465,6 +479,14 @@ export default function OnboardingBoard() {
           candidate={logCallTarget}
           onClose={() => setLogCallTarget(null)}
           onDone={() => { setLogCallTarget(null); void loadBoard(); }}
+        />
+      )}
+
+      {followUpTarget && (
+        <FollowUpModal
+          candidate={followUpTarget}
+          onClose={() => setFollowUpTarget(null)}
+          onDone={() => { setFollowUpTarget(null); void loadBoard(); }}
         />
       )}
 
