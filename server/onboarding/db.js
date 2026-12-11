@@ -185,6 +185,25 @@ ensureColumn('interviews', 'status', "TEXT NOT NULL DEFAULT 'scheduled'");
 
 db.exec('CREATE INDEX IF NOT EXISTS idx_interviews_candidate ON interviews(candidate_id, status)');
 
+// Gmail sync cache columns
+ensureColumn('email_threads', 'labels_json', "TEXT NOT NULL DEFAULT '[]'");
+ensureColumn('email_threads', 'unread', 'INTEGER NOT NULL DEFAULT 0');
+ensureColumn('email_threads', 'message_count', 'INTEGER NOT NULL DEFAULT 0');
+ensureColumn('email_threads', 'last_history_id', 'TEXT');
+ensureColumn('email_threads', 'needs_reply', 'INTEGER NOT NULL DEFAULT 0');
+ensureColumn('email_messages', 'snippet', 'TEXT');
+ensureColumn('email_messages', 'cc_address', 'TEXT');
+ensureColumn('email_messages', 'bcc_address', 'TEXT');
+ensureColumn('email_messages', 'is_outbound', 'INTEGER NOT NULL DEFAULT 0');
+ensureColumn('email_messages', 'label_ids_json', "TEXT NOT NULL DEFAULT '[]'");
+ensureColumn('email_messages', 'headers_json', "TEXT NOT NULL DEFAULT '{}'");
+ensureColumn('email_messages', 'in_reply_to', 'TEXT');
+ensureColumn('email_messages', 'message_header_id', 'TEXT');
+
+db.exec('CREATE INDEX IF NOT EXISTS idx_email_threads_candidate ON email_threads(candidate_id, last_message_at)');
+db.exec('CREATE INDEX IF NOT EXISTS idx_email_threads_unread ON email_threads(unread, last_message_at)');
+db.exec('CREATE INDEX IF NOT EXISTS idx_email_messages_outbound ON email_messages(is_outbound, sent_at)');
+
 const seedTrack = db.prepare('INSERT OR IGNORE INTO tracks (key, name) VALUES (?, ?)');
 seedTrack.run('us', 'US');
 const usTrack = db.prepare("SELECT id FROM tracks WHERE key = 'us'").get();

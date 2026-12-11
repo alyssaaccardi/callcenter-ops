@@ -1,12 +1,11 @@
-// Gmail service scaffolding — OAuth flow + connection state.
-// Sync engine (initial + history) and actions (reply, archive, etc.) are NOT
-// implemented yet and will throw with a specific message so callers can report
-// the deferred state cleanly.
+// Gmail service — OAuth flow, sync wrappers, actions, and cache reads.
 
 const crypto = require('crypto');
 const { google } = require('googleapis');
 const { db } = require('../db');
 const tokenCrypto = require('./crypto');
+const sync = require('./gmail-sync');
+const { parseMessage } = require('./gmail-parse');
 
 const SCOPES = [
   'https://www.googleapis.com/auth/gmail.modify',
@@ -19,6 +18,11 @@ const CLIENT_SECRET = process.env.GOOGLE_CLIENT_SECRET || '';
 const CALLBACK_URL = process.env.ONBOARDING_GMAIL_CALLBACK_URL
   || 'http://localhost:3001/api/onboarding/gmail/callback';
 const SHARED_MAILBOX = (process.env.ONBOARDING_SHARED_MAILBOX || '').toLowerCase();
+
+const SYNC_INTERVAL_MS = 45_000;
+let syncTimer = null;
+let syncInFlight = false;
+let onChangeCallback = null;
 
 function isConfigured() {
   return Boolean(CLIENT_ID && CLIENT_SECRET && SHARED_MAILBOX && tokenCrypto.isConfigured());
@@ -103,6 +107,7 @@ function getConnectionStatus() {
       callbackUrl: CALLBACK_URL,
       configGaps: gaps,
       ready: gaps.length === 0,
+      syncInFlight,
     };
   }
   return {
@@ -117,6 +122,7 @@ function getConnectionStatus() {
     callbackUrl: CALLBACK_URL,
     configGaps: gaps,
     ready: gaps.length === 0,
+    syncInFlight,
   };
 }
 
@@ -126,7 +132,7 @@ function disconnect() {
   return { previousEmail: existing?.email || null };
 }
 
-async function getAuthorizedClient() {
+function getAuthorizedClient() {
   const row = getConnectionRow();
   if (!row) throw new Error('Shared mailbox is not connected');
   const refreshToken = tokenCrypto.decrypt({
@@ -139,13 +145,302 @@ async function getAuthorizedClient() {
   return oauth;
 }
 
-function notImplemented(fn) {
-  return async () => {
-    throw Object.assign(
-      new Error(`Gmail ${fn} is not yet implemented. Awaiting Phase 2 sync engine.`),
-      { code: 'NOT_IMPLEMENTED' },
-    );
+function setSyncMetadata({ historyId, errorMessage }) {
+  if (historyId) {
+    db.prepare(`
+      UPDATE gmail_connection
+      SET last_history_id = ?, last_sync_at = datetime('now'), last_sync_error = NULL
+      WHERE id = 1
+    `).run(String(historyId));
+  } else if (errorMessage) {
+    db.prepare(`
+      UPDATE gmail_connection
+      SET last_sync_at = datetime('now'), last_sync_error = ?
+      WHERE id = 1
+    `).run(String(errorMessage).slice(0, 500));
+  } else {
+    db.prepare(`
+      UPDATE gmail_connection SET last_sync_at = datetime('now'), last_sync_error = NULL
+      WHERE id = 1
+    `).run();
+  }
+}
+
+async function runInitialSync({ days = 30, log = console.log } = {}) {
+  const oauth = getAuthorizedClient();
+  const gmail = sync.makeGmailClient(oauth);
+  const result = await sync.initialSync({ gmail, sharedMailbox: SHARED_MAILBOX, days, log });
+  if (result.historyId) setSyncMetadata({ historyId: result.historyId });
+  else setSyncMetadata({});
+  return result;
+}
+
+async function runIncrementalSync({ log = () => {} } = {}) {
+  const row = getConnectionRow();
+  if (!row) return { skipped: true, reason: 'not_connected' };
+  if (!row.last_history_id) {
+    log('[gmail] incrementalSync: no history yet, running initialSync first');
+    return runInitialSync({ log });
+  }
+  const oauth = getAuthorizedClient();
+  const gmail = sync.makeGmailClient(oauth);
+  const result = await sync.incrementalSync({
+    gmail,
+    sharedMailbox: SHARED_MAILBOX,
+    startHistoryId: row.last_history_id,
+    log,
+  });
+  if (result.expiredHistory) {
+    log('[gmail] incrementalSync: history expired, resetting to initial');
+    return runInitialSync({ log });
+  }
+  if (result.historyId) setSyncMetadata({ historyId: result.historyId });
+  else setSyncMetadata({});
+  return result;
+}
+
+async function doSyncTick() {
+  if (syncInFlight) return;
+  const row = getConnectionRow();
+  if (!row) return;
+  if (configurationGaps().length) return;
+  syncInFlight = true;
+  try {
+    const result = await runIncrementalSync();
+    if (result && (result.threadsUpdated > 0 || result.messagesProcessed > 0)) {
+      if (onChangeCallback) onChangeCallback(result);
+    }
+  } catch (error) {
+    const msg = error.message || String(error);
+    console.error('[gmail] sync tick failed:', msg);
+    setSyncMetadata({ errorMessage: msg });
+  } finally {
+    syncInFlight = false;
+  }
+}
+
+function startSyncLoop({ onChange } = {}) {
+  if (onChange) onChangeCallback = onChange;
+  if (syncTimer) return;
+  // Kick off immediately, then every SYNC_INTERVAL_MS
+  setImmediate(() => { void doSyncTick(); });
+  syncTimer = setInterval(() => { void doSyncTick(); }, SYNC_INTERVAL_MS);
+  if (syncTimer.unref) syncTimer.unref();
+  console.log('[gmail] sync loop started, interval', SYNC_INTERVAL_MS, 'ms');
+}
+
+function stopSyncLoop() {
+  if (syncTimer) {
+    clearInterval(syncTimer);
+    syncTimer = null;
+  }
+}
+
+// ─── Cache readers ──────────────────────────────────────────────────────────
+
+function listThreadsFromCache({ tab = 'inbox', limit = 100 } = {}) {
+  let where = '1 = 1';
+  if (tab === 'inbox') where = "labels_json LIKE '%INBOX%'";
+  else if (tab === 'sent') where = "labels_json LIKE '%SENT%'";
+  else if (tab === 'unmatched') where = "candidate_id IS NULL AND labels_json LIKE '%INBOX%'";
+  else if (tab === 'awaiting_response') where = "needs_reply = 1";
+  // 'all_mail' falls through
+
+  const rows = db.prepare(`
+    SELECT t.thread_id, t.candidate_id, t.from_address, t.subject, t.snippet,
+           t.last_message_at, t.labels_json, t.unread, t.message_count, t.needs_reply,
+           c.name AS candidate_name
+    FROM email_threads t
+    LEFT JOIN candidates c ON c.id = t.candidate_id
+    WHERE ${where}
+    ORDER BY t.last_message_at DESC NULLS LAST, t.updated_at DESC
+    LIMIT ?
+  `).all(limit);
+
+  return rows.map(row => ({
+    id: row.thread_id,
+    candidateId: row.candidate_id,
+    candidateName: row.candidate_name,
+    from: row.from_address,
+    subject: row.subject,
+    snippet: row.snippet,
+    time: row.last_message_at,
+    labels: safeJsonArray(row.labels_json),
+    unread: Boolean(row.unread),
+    messageCount: row.message_count,
+    needsReply: Boolean(row.needs_reply),
+  }));
+}
+
+function getThreadFromCache(threadId) {
+  const thread = db.prepare(`
+    SELECT t.*, c.name AS candidate_name
+    FROM email_threads t
+    LEFT JOIN candidates c ON c.id = t.candidate_id
+    WHERE t.thread_id = ?
+  `).get(threadId);
+  if (!thread) return null;
+  const messages = db.prepare(`
+    SELECT * FROM email_messages
+    WHERE thread_id = ?
+    ORDER BY sent_at ASC, message_id ASC
+  `).all(threadId);
+  return {
+    id: thread.thread_id,
+    candidateId: thread.candidate_id,
+    candidateName: thread.candidate_name,
+    subject: thread.subject,
+    labels: safeJsonArray(thread.labels_json),
+    unread: Boolean(thread.unread),
+    needsReply: Boolean(thread.needs_reply),
+    messages: messages.map(m => ({
+      id: m.message_id,
+      from: m.from_address,
+      to: m.to_address,
+      cc: m.cc_address,
+      subject: m.subject,
+      snippet: m.snippet,
+      bodyText: m.body_text,
+      bodyHtml: m.body_html,
+      sentAt: m.sent_at,
+      isOutbound: Boolean(m.is_outbound),
+      labelIds: safeJsonArray(m.label_ids_json),
+      inReplyTo: m.in_reply_to,
+      messageHeaderId: m.message_header_id,
+      headers: safeJsonObject(m.headers_json),
+    })),
   };
+}
+
+function safeJsonArray(str) {
+  try { const v = JSON.parse(str); return Array.isArray(v) ? v : []; }
+  catch (_) { return []; }
+}
+function safeJsonObject(str) {
+  try { const v = JSON.parse(str); return (v && typeof v === 'object') ? v : {}; }
+  catch (_) { return {}; }
+}
+
+// ─── Actions ────────────────────────────────────────────────────────────────
+
+function buildRawMime({ to, from, subject, body, inReplyTo, references }) {
+  const boundary = '----=_Part_' + crypto.randomBytes(8).toString('hex');
+  const headers = [
+    `From: ${from}`,
+    `To: ${to}`,
+    `Subject: ${subject}`,
+    'MIME-Version: 1.0',
+    `Content-Type: multipart/alternative; boundary="${boundary}"`,
+  ];
+  if (inReplyTo) headers.push(`In-Reply-To: ${inReplyTo}`);
+  if (references) headers.push(`References: ${references}`);
+
+  const plainText = body.replace(/<[^>]+>/g, '').replace(/&nbsp;/g, ' ');
+  const htmlEscaped = body.includes('<')
+    ? body
+    : `<pre style="font-family: inherit; white-space: pre-wrap; margin:0">${
+        body.replace(/&/g, '&amp;').replace(/</g, '&lt;').replace(/>/g, '&gt;')
+      }</pre>`;
+
+  const mime = [
+    ...headers,
+    '',
+    `--${boundary}`,
+    'Content-Type: text/plain; charset="UTF-8"',
+    'Content-Transfer-Encoding: 7bit',
+    '',
+    plainText,
+    '',
+    `--${boundary}`,
+    'Content-Type: text/html; charset="UTF-8"',
+    'Content-Transfer-Encoding: 7bit',
+    '',
+    htmlEscaped,
+    '',
+    `--${boundary}--`,
+    '',
+  ].join('\r\n');
+
+  return Buffer.from(mime).toString('base64').replace(/\+/g, '-').replace(/\//g, '_').replace(/=+$/, '');
+}
+
+async function sendReply({ threadId, to, subject, body }) {
+  const oauth = getAuthorizedClient();
+  const gmail = sync.makeGmailClient(oauth);
+
+  // Find the last message in the thread to get In-Reply-To / References headers.
+  const lastMessage = db.prepare(`
+    SELECT message_header_id, headers_json
+    FROM email_messages
+    WHERE thread_id = ?
+    ORDER BY sent_at DESC, message_id DESC
+    LIMIT 1
+  `).get(threadId);
+
+  const inReplyTo = lastMessage?.message_header_id || '';
+  const existingRefs = safeJsonObject(lastMessage?.headers_json).References
+    || safeJsonObject(lastMessage?.headers_json).references
+    || '';
+  const references = [existingRefs, inReplyTo].filter(Boolean).join(' ');
+
+  const raw = buildRawMime({
+    to,
+    from: SHARED_MAILBOX,
+    subject,
+    body,
+    inReplyTo,
+    references,
+  });
+
+  const { data } = await gmail.users.messages.send({
+    userId: 'me',
+    requestBody: { raw, threadId },
+  });
+
+  // Fetch the sent message back and upsert locally so it appears in the thread immediately
+  try {
+    const { data: fullMessage } = await gmail.users.messages.get({
+      userId: 'me', id: data.id, format: 'full',
+    });
+    await sync.processThread(gmail, fullMessage.threadId, SHARED_MAILBOX);
+  } catch (error) {
+    console.error('[gmail] sendReply: failed to re-sync thread:', error.message);
+  }
+
+  return { messageId: data.id, threadId: data.threadId };
+}
+
+async function archiveThread(threadId) {
+  const oauth = getAuthorizedClient();
+  const gmail = sync.makeGmailClient(oauth);
+  await gmail.users.threads.modify({
+    userId: 'me', id: threadId,
+    requestBody: { removeLabelIds: ['INBOX'] },
+  });
+  await sync.processThread(gmail, threadId, SHARED_MAILBOX);
+  return { ok: true };
+}
+
+async function markRead(threadId) {
+  const oauth = getAuthorizedClient();
+  const gmail = sync.makeGmailClient(oauth);
+  await gmail.users.threads.modify({
+    userId: 'me', id: threadId,
+    requestBody: { removeLabelIds: ['UNREAD'] },
+  });
+  await sync.processThread(gmail, threadId, SHARED_MAILBOX);
+  return { ok: true };
+}
+
+async function markUnread(threadId) {
+  const oauth = getAuthorizedClient();
+  const gmail = sync.makeGmailClient(oauth);
+  await gmail.users.threads.modify({
+    userId: 'me', id: threadId,
+    requestBody: { addLabelIds: ['UNREAD'] },
+  });
+  await sync.processThread(gmail, threadId, SHARED_MAILBOX);
+  return { ok: true };
 }
 
 module.exports = {
@@ -157,16 +452,16 @@ module.exports = {
   getConnectionStatus,
   disconnect,
   getAuthorizedClient,
-  // Sync + actions — Phase 2
-  initialSync: notImplemented('initialSync'),
-  incrementalSync: notImplemented('incrementalSync'),
-  listThreads: notImplemented('listThreads'),
-  getThread: notImplemented('getThread'),
-  sendReply: notImplemented('sendReply'),
-  sendCompose: notImplemented('sendCompose'),
-  archiveThread: notImplemented('archiveThread'),
-  markRead: notImplemented('markRead'),
-  markUnread: notImplemented('markUnread'),
+  runInitialSync,
+  runIncrementalSync,
+  startSyncLoop,
+  stopSyncLoop,
+  listThreadsFromCache,
+  getThreadFromCache,
+  sendReply,
+  archiveThread,
+  markRead,
+  markUnread,
   SCOPES,
   CALLBACK_URL,
   SHARED_MAILBOX,

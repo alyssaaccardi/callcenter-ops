@@ -165,7 +165,6 @@ export default function AdminTVPage() {
   const [clocks, setClocks] = useState({
     est: clockAt('America/New_York'),
     bz:  clockAt('America/Belize'),
-    jm:  clockAt('America/Jamaica'),
   });
   const [status, setStatus]           = useState(null);
   const [didCounts, setDidCounts]     = useState(null);
@@ -195,7 +194,6 @@ export default function AdminTVPage() {
     const tick = () => setClocks({
       est: clockAt('America/New_York'),
       bz:  clockAt('America/Belize'),
-      jm:  clockAt('America/Jamaica'),
     });
     const id = setInterval(tick, CLOCK_MS);
     return () => clearInterval(id);
@@ -328,7 +326,6 @@ export default function AdminTVPage() {
           {[
             { label: 'EST', time: clocks.est },
             { label: 'BZ',  time: clocks.bz  },
-            { label: 'JM',  time: clocks.jm  },
           ].map(c => (
             <div key={c.label} style={{ textAlign: 'right' }}>
               <div style={{ fontSize: 10, letterSpacing: 0.8, textTransform: 'uppercase', color: 'rgba(240,244,255,0.5)', fontWeight: 600, marginBottom: 2 }}>{c.label}</div>

@@ -16,6 +16,12 @@ const clients = new Set();
 
 templates.seedDefaults();
 
+// Start the Gmail sync loop. It no-ops on each tick until the mailbox is
+// connected + config is complete.
+gmail.startSyncLoop({
+  onChange: () => broadcast({ type: 'refresh' }),
+});
+
 function actor(req) {
   return req.user?.email || req.user?.name || 'Unknown user';
 }
@@ -700,6 +706,15 @@ router.get('/gmail/callback', requireSuperAdmin, async (req, res) => {
     const { email } = await gmail.handleCallback(String(code), actor(req));
     recordActivity(actor(req), 'gmail_connected', 'gmail_connection', 1, { email });
     broadcast({ type: 'refresh' });
+    // Kick off the initial 30-day sync in the background; don't block the redirect
+    setImmediate(() => {
+      gmail.runInitialSync({ log: (...args) => console.log(...args) })
+        .then(result => {
+          console.log('[onboarding] initialSync after connect:', result);
+          broadcast({ type: 'refresh' });
+        })
+        .catch(err => console.error('[onboarding] initialSync after connect failed:', err.message));
+    });
     res.redirect('/?onboarding_connect=ok');
   } catch (error) {
     console.error('[onboarding] gmail OAuth callback failed:', error.message);
@@ -716,18 +731,16 @@ router.post('/gmail/disconnect', requireSuperAdmin, (req, res) => {
 
 router.post('/gmail/resync', requireSuperAdmin, async (req, res) => {
   try {
-    await gmail.initialSync();
-    res.json({ ok: true });
+    const result = await gmail.runInitialSync({ log: (...a) => console.log(...a) });
+    broadcast({ type: 'refresh' });
+    res.json({ ok: true, ...result });
   } catch (error) {
-    if (error.code === 'NOT_IMPLEMENTED') {
-      return res.status(501).json({ error: error.message, code: 'NOT_IMPLEMENTED' });
-    }
     console.error('[onboarding] resync failed:', error.message);
     res.status(500).json({ error: error.message || 'Resync failed' });
   }
 });
 
-router.get('/inbox/threads', async (req, res) => {
+router.get('/inbox/threads', (req, res) => {
   const status = gmail.getConnectionStatus();
   if (!status.connected) {
     return res.json({
@@ -737,19 +750,78 @@ router.get('/inbox/threads', async (req, res) => {
     });
   }
   try {
-    const threads = await gmail.listThreads({ query: req.query.q || '', tab: req.query.tab || 'inbox' });
-    res.json({ connected: true, threads });
+    const threads = gmail.listThreadsFromCache({
+      tab: String(req.query.tab || 'inbox'),
+      limit: Number(req.query.limit) || 100,
+    });
+    res.json({ connected: true, threads, pending: !status.lastHistoryId });
   } catch (error) {
-    if (error.code === 'NOT_IMPLEMENTED') {
-      return res.json({
-        connected: true,
-        threads: [],
-        message: 'Sync engine not yet wired. Connection is live — threads will populate once the sync engine is enabled.',
-        pending: true,
-      });
-    }
-    console.error('[onboarding] listThreads failed:', error.message);
+    console.error('[onboarding] listThreadsFromCache failed:', error.message);
     res.status(500).json({ error: error.message });
+  }
+});
+
+router.get('/inbox/threads/:id', (req, res) => {
+  const thread = gmail.getThreadFromCache(String(req.params.id));
+  if (!thread) return res.status(404).json({ error: 'Thread not found in cache' });
+  res.json({ thread });
+});
+
+router.post('/inbox/threads/:id/reply', async (req, res) => {
+  const threadId = String(req.params.id);
+  const { to, subject, body } = req.body || {};
+  if (!to || !subject || !body) {
+    return res.status(400).json({ error: 'to, subject, and body are required' });
+  }
+  try {
+    const result = await gmail.sendReply({ threadId, to: String(to), subject: String(subject), body: String(body) });
+    recordActivity(actor(req), 'gmail_reply_sent', 'thread', threadId, {
+      to,
+      subject,
+      messageId: result.messageId,
+    });
+    broadcast({ type: 'refresh' });
+    res.json({ ok: true, ...result });
+  } catch (error) {
+    console.error('[onboarding] sendReply failed:', error.message);
+    res.status(502).json({ error: error.message || 'Reply failed' });
+  }
+});
+
+router.post('/inbox/threads/:id/archive', async (req, res) => {
+  const threadId = String(req.params.id);
+  try {
+    await gmail.archiveThread(threadId);
+    recordActivity(actor(req), 'gmail_archived', 'thread', threadId, {});
+    broadcast({ type: 'refresh' });
+    res.json({ ok: true });
+  } catch (error) {
+    console.error('[onboarding] archiveThread failed:', error.message);
+    res.status(502).json({ error: error.message || 'Archive failed' });
+  }
+});
+
+router.post('/inbox/threads/:id/read', async (req, res) => {
+  const threadId = String(req.params.id);
+  try {
+    await gmail.markRead(threadId);
+    broadcast({ type: 'refresh' });
+    res.json({ ok: true });
+  } catch (error) {
+    console.error('[onboarding] markRead failed:', error.message);
+    res.status(502).json({ error: error.message || 'Mark read failed' });
+  }
+});
+
+router.post('/inbox/threads/:id/unread', async (req, res) => {
+  const threadId = String(req.params.id);
+  try {
+    await gmail.markUnread(threadId);
+    broadcast({ type: 'refresh' });
+    res.json({ ok: true });
+  } catch (error) {
+    console.error('[onboarding] markUnread failed:', error.message);
+    res.status(502).json({ error: error.message || 'Mark unread failed' });
   }
 });
 
