@@ -1,200 +1,138 @@
 // Scheduled reminder engine. Runs on an interval (default 60s).
-// Sends interview reminders at 24h and 1h before start, training reminders
-// at 24h before start, and an application-not-submitted nudge 24h before
-// the interview. All sends go through gmail.sendCompose from the shared
-// mailbox and are idempotent — we set sent_at columns so we never
-// double-send.
+// All outbound mail flows through the template system so copy can be edited
+// in Settings → Templates without touching code. Trigger send_mode gates
+// whether each reminder dispatches at all ('auto' sends, 'off' skips).
 
 const { db } = require('../db');
 const gmail = require('./gmail');
+const templates = require('../templates');
 const notifications = require('./notifications');
 
-const UNRESPONSIVE_DAYS = Number(process.env.ONBOARDING_UNRESPONSIVE_DAYS) || 3;
-let consecutiveSendFailures = 0;
-const SEND_FAILURE_THRESHOLD = 5;
-
 const APPLICATION_BASE_URL = process.env.ONBOARDING_APP_BASE_URL || 'https://ops.answeringlegal.com';
+const UNRESPONSIVE_DAYS = Number(process.env.ONBOARDING_UNRESPONSIVE_DAYS) || 3;
 const CHECK_INTERVAL_MS = 60 * 1000;
+const SEND_FAILURE_THRESHOLD = 5;
 let timer = null;
 let tickInFlight = false;
-
-const TIME_FMT = new Intl.DateTimeFormat('en-US', {
-  timeZone: 'America/New_York', weekday: 'long', month: 'long', day: 'numeric',
-  hour: 'numeric', minute: '2-digit',
-});
-
-function formatEt(sqlLike) {
-  if (!sqlLike) return '';
-  return TIME_FMT.format(new Date(`${String(sqlLike).replace(' ', 'T')}Z`)) + ' ET';
-}
-
-function firstName(name) {
-  return String(name || '').trim().split(/\s+/)[0] || 'there';
-}
-
-function minutesUntil(sqlLike) {
-  if (!sqlLike) return Infinity;
-  const target = new Date(`${String(sqlLike).replace(' ', 'T')}Z`);
-  return Math.round((target.getTime() - Date.now()) / 60000);
-}
-
-function applicationLink(token) {
-  return token ? `${APPLICATION_BASE_URL}/apply/${token}` : APPLICATION_BASE_URL;
-}
-
-function templateInterviewReminder({ candidate, interview, hoursBefore }) {
-  const when = formatEt(interview.start_at);
-  const link = interview.meet_link || '(link unavailable)';
-  const who = interview.interviewer_name || 'our team';
-  if (hoursBefore === 1) {
-    return {
-      subject: `Reminder: your interview starts in 1 hour — ${when}`,
-      body: `Hi ${firstName(candidate.name)},
-
-Just a quick reminder that your interview with ${who} starts in about an hour.
-
-When: ${when}
-Where: ${link}
-
-Please be ready a few minutes early. Reply to this email if anything changes.`,
-    };
-  }
-  return {
-    subject: `Interview tomorrow: ${when}`,
-    body: `Hi ${firstName(candidate.name)},
-
-A quick reminder that your interview with ${who} is tomorrow.
-
-When: ${when}
-Where: ${link}
-
-See you then — reply if you need to reschedule.`,
-  };
-}
-
-function templateApplicationNudge({ candidate, interview }) {
-  return {
-    subject: `Please complete your application before your interview`,
-    body: `Hi ${firstName(candidate.name)},
-
-Looking forward to our interview tomorrow (${formatEt(interview.start_at)}).
-
-If you haven't already, please complete your application here — it only takes a few minutes and we'll have it on hand during the call:
-
-${applicationLink(candidate.application_token)}
-
-Thanks!`,
-  };
-}
-
-function templateTrainingReminder({ candidate, training }) {
-  return {
-    subject: `Reminder: Training tomorrow — ${formatEt(training.start_at)}`,
-    body: `Hi ${firstName(candidate.name)},
-
-A quick reminder that your training session is tomorrow.
-
-When: ${formatEt(training.start_at)}
-Where: ${training.meet_link || '(link TBD)'}
-
-See you then!`,
-  };
-}
+let consecutiveSendFailures = 0;
 
 function markSent(table, column, id) {
   db.prepare(`UPDATE ${table} SET ${column} = datetime('now') WHERE id = ?`).run(id);
+}
+
+function triggerMode(key) {
+  const row = db.prepare('SELECT send_mode FROM template_triggers WHERE trigger_key = ?').get(key);
+  return row?.send_mode || 'auto';
+}
+function triggerTemplate(key) {
+  const row = db.prepare('SELECT template_key FROM template_triggers WHERE trigger_key = ?').get(key);
+  return row?.template_key || null;
+}
+
+async function sendTemplate({ templateKey, candidate, interview, training, to }) {
+  const merge = templates.buildMergeContext({
+    candidate,
+    interview,
+    training,
+    sender: { name: 'Answering Legal Recruiting', email: 'system@onboarding' },
+    applicationBaseUrl: APPLICATION_BASE_URL,
+  });
+  const { subject, body } = templates.renderByKey(templateKey, merge, { strict: true });
+  await gmail.sendCompose({ to, subject, body, sentByUser: 'system@onboarding' });
 }
 
 async function dispatchInterviewReminders() {
   const status = gmail.getConnectionStatus();
   if (!status.connected || status.healthy === false) return;
 
-  // 24h window: 20–28 hours out, not yet sent
-  const next24h = db.prepare(`
-    SELECT i.*, c.id AS cid, c.name AS candidate_name, c.email AS candidate_email,
-           c.application_token, c.application_status
-    FROM interviews i
-    JOIN candidates c ON c.id = i.candidate_id
-    WHERE i.status = 'scheduled'
-      AND i.reminder_24h_sent_at IS NULL
-      AND datetime(i.start_at) > datetime('now', '+20 hours')
-      AND datetime(i.start_at) <= datetime('now', '+28 hours')
-  `).all();
-  for (const iv of next24h) {
-    if (!iv.candidate_email) { markSent('interviews', 'reminder_24h_sent_at', iv.id); continue; }
-    try {
-      const { subject, body } = templateInterviewReminder({
-        candidate: { name: iv.candidate_name },
-        interview: iv,
-        hoursBefore: 24,
-      });
-      await gmail.sendCompose({
-        to: iv.candidate_email, subject, body,
-        sentByUser: 'system@onboarding',
-      });
-      markSent('interviews', 'reminder_24h_sent_at', iv.id);
-      console.log(`[reminders] sent 24h interview reminder for ${iv.candidate_name}`);
-    } catch (error) {
-      console.error('[reminders] 24h interview send failed:', error.message);
+  // 24h window
+  if (triggerMode('cron_interview_reminder_24h') === 'auto') {
+    const templateKey = triggerTemplate('cron_interview_reminder_24h') || 'interview_reminder_24h';
+    const rows = db.prepare(`
+      SELECT i.*, c.id AS cid, c.name, c.email, c.application_token, c.application_status,
+             p.name AS position
+      FROM interviews i
+      JOIN candidates c ON c.id = i.candidate_id
+      JOIN positions p ON p.id = c.position_id
+      WHERE i.status = 'scheduled'
+        AND i.reminder_24h_sent_at IS NULL
+        AND datetime(i.start_at) > datetime('now', '+20 hours')
+        AND datetime(i.start_at) <= datetime('now', '+28 hours')
+    `).all();
+    for (const iv of rows) {
+      if (!iv.email) { markSent('interviews', 'reminder_24h_sent_at', iv.id); continue; }
+      try {
+        await sendTemplate({
+          templateKey,
+          candidate: { ...iv, name: iv.name, position: iv.position },
+          interview: iv,
+          to: iv.email,
+        });
+        markSent('interviews', 'reminder_24h_sent_at', iv.id);
+        console.log(`[reminders] sent 24h interview reminder for ${iv.name}`);
+      } catch (error) {
+        console.error('[reminders] 24h interview send failed:', error.message);
+      }
     }
   }
 
-  // 1h window: 30–90 min out
-  const next1h = db.prepare(`
-    SELECT i.*, c.id AS cid, c.name AS candidate_name, c.email AS candidate_email
-    FROM interviews i
-    JOIN candidates c ON c.id = i.candidate_id
-    WHERE i.status = 'scheduled'
-      AND i.reminder_1h_sent_at IS NULL
-      AND datetime(i.start_at) > datetime('now', '+30 minutes')
-      AND datetime(i.start_at) <= datetime('now', '+90 minutes')
-  `).all();
-  for (const iv of next1h) {
-    if (!iv.candidate_email) { markSent('interviews', 'reminder_1h_sent_at', iv.id); continue; }
-    try {
-      const { subject, body } = templateInterviewReminder({
-        candidate: { name: iv.candidate_name },
-        interview: iv,
-        hoursBefore: 1,
-      });
-      await gmail.sendCompose({
-        to: iv.candidate_email, subject, body,
-        sentByUser: 'system@onboarding',
-      });
-      markSent('interviews', 'reminder_1h_sent_at', iv.id);
-      console.log(`[reminders] sent 1h interview reminder for ${iv.candidate_name}`);
-    } catch (error) {
-      console.error('[reminders] 1h interview send failed:', error.message);
+  // 1h window
+  if (triggerMode('cron_interview_reminder_1h') === 'auto') {
+    const templateKey = triggerTemplate('cron_interview_reminder_1h') || 'interview_reminder_1h';
+    const rows = db.prepare(`
+      SELECT i.*, c.id AS cid, c.name, c.email, p.name AS position
+      FROM interviews i
+      JOIN candidates c ON c.id = i.candidate_id
+      JOIN positions p ON p.id = c.position_id
+      WHERE i.status = 'scheduled'
+        AND i.reminder_1h_sent_at IS NULL
+        AND datetime(i.start_at) > datetime('now', '+30 minutes')
+        AND datetime(i.start_at) <= datetime('now', '+90 minutes')
+    `).all();
+    for (const iv of rows) {
+      if (!iv.email) { markSent('interviews', 'reminder_1h_sent_at', iv.id); continue; }
+      try {
+        await sendTemplate({
+          templateKey,
+          candidate: { ...iv, name: iv.name, position: iv.position },
+          interview: iv,
+          to: iv.email,
+        });
+        markSent('interviews', 'reminder_1h_sent_at', iv.id);
+      } catch (error) {
+        console.error('[reminders] 1h interview send failed:', error.message);
+      }
     }
   }
 
-  // Application nudge: 24h window and application not submitted
-  const nudges = db.prepare(`
-    SELECT i.*, c.id AS cid, c.name AS candidate_name, c.email AS candidate_email,
-           c.application_token, c.application_status
-    FROM interviews i
-    JOIN candidates c ON c.id = i.candidate_id
-    WHERE i.status = 'scheduled'
-      AND i.application_nudge_sent_at IS NULL
-      AND datetime(i.start_at) > datetime('now', '+12 hours')
-      AND datetime(i.start_at) <= datetime('now', '+28 hours')
-      AND (c.application_status IS NULL OR c.application_status != 'submitted')
-  `).all();
-  for (const iv of nudges) {
-    if (!iv.candidate_email) { markSent('interviews', 'application_nudge_sent_at', iv.id); continue; }
-    try {
-      const { subject, body } = templateApplicationNudge({
-        candidate: { name: iv.candidate_name, application_token: iv.application_token },
-        interview: iv,
-      });
-      await gmail.sendCompose({
-        to: iv.candidate_email, subject, body,
-        sentByUser: 'system@onboarding',
-      });
-      markSent('interviews', 'application_nudge_sent_at', iv.id);
-      console.log(`[reminders] sent application nudge for ${iv.candidate_name}`);
-    } catch (error) {
-      console.error('[reminders] application nudge failed:', error.message);
+  // Application nudge
+  if (triggerMode('cron_application_nudge') === 'auto') {
+    const templateKey = triggerTemplate('cron_application_nudge') || 'application_nudge';
+    const rows = db.prepare(`
+      SELECT i.*, c.id AS cid, c.name, c.email, c.application_token, c.application_status,
+             p.name AS position
+      FROM interviews i
+      JOIN candidates c ON c.id = i.candidate_id
+      JOIN positions p ON p.id = c.position_id
+      WHERE i.status = 'scheduled'
+        AND i.application_nudge_sent_at IS NULL
+        AND datetime(i.start_at) > datetime('now', '+12 hours')
+        AND datetime(i.start_at) <= datetime('now', '+28 hours')
+        AND (c.application_status IS NULL OR c.application_status != 'submitted')
+    `).all();
+    for (const iv of rows) {
+      if (!iv.email) { markSent('interviews', 'application_nudge_sent_at', iv.id); continue; }
+      try {
+        await sendTemplate({
+          templateKey,
+          candidate: { ...iv, name: iv.name, position: iv.position },
+          interview: iv,
+          to: iv.email,
+        });
+        markSent('interviews', 'application_nudge_sent_at', iv.id);
+      } catch (error) {
+        console.error('[reminders] application nudge failed:', error.message);
+      }
     }
   }
 }
@@ -202,11 +140,11 @@ async function dispatchInterviewReminders() {
 async function dispatchTrainingReminders() {
   const status = gmail.getConnectionStatus();
   if (!status.connected || status.healthy === false) return;
+  if (triggerMode('cron_training_reminder_24h') !== 'auto') return;
+  const templateKey = triggerTemplate('cron_training_reminder_24h') || 'training_reminder_24h';
 
-  // No training enrollment flow built yet, but the engine handles it when
-  // candidate_training rows exist: 20–28 hours before training.start_at.
-  const upcoming = db.prepare(`
-    SELECT ts.*, c.id AS candidate_id, c.name AS candidate_name, c.email AS candidate_email
+  const rows = db.prepare(`
+    SELECT ts.*, c.id AS cid, c.name, c.email
     FROM training_sessions ts
     JOIN candidate_training ct ON ct.training_session_id = ts.id
     JOIN candidates c ON c.id = ct.candidate_id
@@ -214,16 +152,14 @@ async function dispatchTrainingReminders() {
       AND datetime(ts.start_at) > datetime('now', '+20 hours')
       AND datetime(ts.start_at) <= datetime('now', '+28 hours')
   `).all();
-  for (const row of upcoming) {
-    if (!row.candidate_email) continue;
+  for (const row of rows) {
+    if (!row.email) continue;
     try {
-      const { subject, body } = templateTrainingReminder({
-        candidate: { name: row.candidate_name },
+      await sendTemplate({
+        templateKey,
+        candidate: { name: row.name },
         training: row,
-      });
-      await gmail.sendCompose({
-        to: row.candidate_email, subject, body,
-        sentByUser: 'system@onboarding',
+        to: row.email,
       });
       markSent('training_sessions', 'reminder_24h_sent_at', row.id);
     } catch (error) {
@@ -233,10 +169,8 @@ async function dispatchTrainingReminders() {
 }
 
 async function autoMoveUnresponsive() {
-  const status = gmail.getConnectionStatus();
-  if (!status.connected) return;
   const rows = db.prepare(`
-    SELECT c.id, c.name, c.followup_sent_at
+    SELECT c.id, c.name
     FROM candidates c
     WHERE c.stage = 'Call for Interview'
       AND c.followup_sent_at IS NOT NULL
@@ -268,7 +202,7 @@ async function autoMoveUnresponsive() {
         `).run(String(row.id), JSON.stringify({ name: row.name, days: UNRESPONSIVE_DAYS }));
       });
       tx();
-      console.log(`[reminders] auto-moved ${row.name} to Unresponsive (no reply ${UNRESPONSIVE_DAYS}d after follow-up)`);
+      console.log(`[reminders] auto-moved ${row.name} to Unresponsive`);
     } catch (error) {
       console.error('[reminders] auto-move failed:', error.message);
     }
@@ -278,21 +212,19 @@ async function autoMoveUnresponsive() {
 async function tick() {
   if (tickInFlight) return;
   tickInFlight = true;
-  let hadFailure = false;
   try {
     await dispatchInterviewReminders();
     await dispatchTrainingReminders();
     await autoMoveUnresponsive();
     consecutiveSendFailures = 0;
   } catch (error) {
-    hadFailure = true;
     consecutiveSendFailures += 1;
     console.error('[reminders] tick failed:', error.message);
     if (consecutiveSendFailures === SEND_FAILURE_THRESHOLD) {
       void notifications.notifySuperAdmins({
         subject: `Onboarding reminders: ${SEND_FAILURE_THRESHOLD} consecutive send failures`,
-        body: `The reminders dispatcher has failed ${SEND_FAILURE_THRESHOLD} ticks in a row. Last error:\n\n${error.message}\n\nCheck the server logs for details. If this is a transient Gmail API issue it may clear on its own.`,
-        slack: `:rotating_light: Onboarding reminders dispatcher failing — ${SEND_FAILURE_THRESHOLD} consecutive ticks. Last error: ${error.message}`,
+        body: `The reminders dispatcher has failed ${SEND_FAILURE_THRESHOLD} ticks in a row. Last error:\n\n${error.message}`,
+        slack: `:rotating_light: Onboarding reminders failing — ${SEND_FAILURE_THRESHOLD} consecutive ticks. ${error.message}`,
         gmail,
       });
     }
@@ -312,4 +244,4 @@ function stop() {
   if (timer) { clearInterval(timer); timer = null; }
 }
 
-module.exports = { start, stop, tick, minutesUntil };
+module.exports = { start, stop, tick };

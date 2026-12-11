@@ -761,6 +761,138 @@ router.get('/rejection-reasons', (req, res) => {
   res.json({ reasons: REJECTION_REASONS });
 });
 
+// ─── Email templates ────────────────────────────────────────────────────────
+
+router.get('/templates', (req, res) => {
+  res.json({
+    templates: templates.listTemplates({
+      track:    req.query.track,
+      position: req.query.position,
+      search:   req.query.q,
+    }),
+    mergeFields: templates.MERGE_FIELDS,
+    templateKeys: templates.TEMPLATE_KEYS,
+  });
+});
+
+router.get('/templates/:id', (req, res) => {
+  const row = templates.getTemplateById(Number(req.params.id));
+  if (!row) return res.status(404).json({ error: 'Template not found' });
+  res.json({ template: row });
+});
+
+router.patch('/templates/:id', requireSuperAdmin, (req, res) => {
+  try {
+    const updated = templates.updateTemplate(
+      Number(req.params.id),
+      {
+        subject: req.body?.subject,
+        body:    req.body?.body,
+        body_html: req.body?.body_html,
+        name:    req.body?.name,
+        active:  req.body?.active,
+      },
+      actor(req),
+    );
+    recordActivity(actor(req), 'template_edited', 'template', updated.id, {
+      key: updated.key, version: updated.version,
+    });
+    broadcast({ type: 'refresh' });
+    res.json({ template: updated });
+  } catch (error) {
+    console.error('[onboarding] template update failed:', error.message);
+    res.status(500).json({ error: error.message });
+  }
+});
+
+router.get('/templates/:id/versions', (req, res) => {
+  const list = templates.listVersions(Number(req.params.id));
+  res.json({ versions: list });
+});
+
+router.post('/templates/:id/restore/:versionId', requireSuperAdmin, (req, res) => {
+  try {
+    const restored = templates.restoreVersion(
+      Number(req.params.id),
+      Number(req.params.versionId),
+      actor(req),
+    );
+    recordActivity(actor(req), 'template_restored', 'template', restored.id, {
+      key: restored.key, restored_from_version_id: Number(req.params.versionId),
+    });
+    broadcast({ type: 'refresh' });
+    res.json({ template: restored });
+  } catch (error) {
+    res.status(500).json({ error: error.message });
+  }
+});
+
+router.post('/templates/:id/preview', (req, res) => {
+  const row = templates.getTemplateById(Number(req.params.id));
+  if (!row) return res.status(404).json({ error: 'Template not found' });
+  const candidateId = Number(req.body?.candidateId);
+  let merge;
+  if (Number.isInteger(candidateId) && candidateId > 0) {
+    const candidate = fetchCandidate(candidateId);
+    if (!candidate) return res.status(404).json({ error: 'Candidate not found' });
+    merge = templates.buildMergeContext({
+      candidate,
+      interview: fetchActiveInterview(candidateId),
+      sender: { name: req.user?.name, email: actor(req) },
+      applicationBaseUrl: APPLICATION_BASE_URL,
+    });
+  } else {
+    merge = templates.sampleMergeContext();
+  }
+  const subject = templates.render(row.subject, merge);
+  const body    = templates.render(row.body_html || row.body, merge);
+  const missing = [...new Set([
+    ...templates.findMissingPlaceholders(subject),
+    ...templates.findMissingPlaceholders(body),
+  ])];
+  res.json({ subject, body, missing });
+});
+
+router.post('/templates/:id/send-test', requireSuperAdmin, async (req, res) => {
+  const row = templates.getTemplateById(Number(req.params.id));
+  if (!row) return res.status(404).json({ error: 'Template not found' });
+  const to = actor(req);
+  try {
+    const merge = templates.sampleMergeContext();
+    merge.sender_name = req.user?.name || to;
+    const subject = `[TEST] ${templates.render(row.subject, merge)}`;
+    const body    = `(Template test send — merge fields filled with sample data.)\n\n${templates.render(row.body_html || row.body, merge)}`;
+    const result = await gmail.sendCompose({ to, subject, body, sentByUser: to });
+    recordActivity(to, 'template_test_sent', 'template', row.id, { key: row.key });
+    res.json({ ok: true, messageId: result.messageId, to });
+  } catch (error) {
+    console.error('[onboarding] template test send failed:', error.message);
+    res.status(502).json({ error: error.message });
+  }
+});
+
+router.get('/triggers', (req, res) => {
+  res.json({ triggers: templates.listTriggers() });
+});
+
+router.patch('/triggers/:trigger_key', requireSuperAdmin, (req, res) => {
+  try {
+    const updated = templates.setTrigger({
+      trigger_key:   String(req.params.trigger_key),
+      template_key:  String(req.body?.template_key || ''),
+      send_mode:     String(req.body?.send_mode || 'confirm'),
+      delay_minutes: Number(req.body?.delay_minutes) || 0,
+    }, actor(req));
+    recordActivity(actor(req), 'trigger_updated', 'trigger', req.params.trigger_key, {
+      template_key: updated.template_key, send_mode: updated.send_mode,
+    });
+    broadcast({ type: 'refresh' });
+    res.json({ trigger: updated });
+  } catch (error) {
+    res.status(500).json({ error: error.message });
+  }
+});
+
 router.get('/lifecycle-options', (req, res) => {
   res.json({
     lifecycleStatuses: LIFECYCLE_STATUSES,

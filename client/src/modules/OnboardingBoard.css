@@ -532,6 +532,84 @@
 .cdrawer-lifecycle-actions button:hover { background: var(--surface-sunken); }
 .cdrawer-lifecycle-actions button.danger { color: var(--crit-700); border-color: var(--crit-100); }
 
+/* Templates UI */
+.otpl { display: flex; flex-direction: column; gap: 12px; min-height: 480px; }
+.otpl-subtabs { display: inline-flex; padding: 3px; border: 1px solid var(--border); border-radius: var(--r-md); background: var(--surface-sunken); align-self: flex-start; }
+.otpl-subtabs button { display: inline-flex; align-items: center; gap: 5px; padding: 6px 12px; border: 0; border-radius: var(--r-sm); background: transparent; color: var(--text-muted); font: 600 11.5px var(--font-sans); cursor: pointer; }
+.otpl-subtabs button.is-active { background: var(--surface); color: var(--text); box-shadow: var(--elev-1); }
+
+.otpl-toast { display: inline-flex; align-items: center; gap: 6px; padding: 8px 12px; border-radius: var(--r-sm); background: var(--ok-050, #e6f7ea); color: var(--ok-800, #0a5d2a); font: 600 12px var(--font-sans); align-self: flex-start; }
+
+.otpl-templates { display: grid; grid-template-columns: 340px minmax(0, 1fr); gap: 12px; align-items: start; }
+.otpl-list { border: 1px solid var(--border); border-radius: var(--r-md); background: var(--surface); overflow: hidden; max-height: calc(100vh - 320px); overflow-y: auto; }
+.otpl-list-filters { position: sticky; top: 0; z-index: 1; padding: 10px; background: var(--surface); border-bottom: 1px solid var(--border); display: flex; flex-direction: column; gap: 7px; }
+.otpl-list-filters select { padding: 6px 9px; border: 1px solid var(--border); border-radius: var(--r-sm); background: var(--surface); color: var(--text); font: 600 11.5px var(--font-sans); }
+.otpl-list-item { display: flex; flex-direction: column; gap: 3px; padding: 10px 12px; border: 0; border-bottom: 1px solid var(--border); background: transparent; text-align: left; cursor: pointer; width: 100%; color: var(--text); }
+.otpl-list-item:hover { background: var(--surface-sunken); }
+.otpl-list-item.is-selected { background: var(--royal-050); }
+.otpl-list-item > div:first-child { display: flex; justify-content: space-between; align-items: baseline; gap: 8px; font-size: 12.5px; }
+.otpl-list-item strong { font-weight: 650; }
+.otpl-scope { font: 500 10px var(--font-mono); color: var(--text-muted); }
+
+.otpl-muted { color: var(--text-muted); font-size: 11px; }
+
+.otpl-editor { border: 1px solid var(--border); border-radius: var(--r-md); background: var(--surface); display: flex; flex-direction: column; min-height: 500px; }
+.otpl-empty { display: grid; place-items: center; gap: 10px; padding: 60px 20px; color: var(--text-muted); flex: 1; }
+.otpl-empty p { margin: 0; }
+
+.otpl-editor-head { display: flex; justify-content: space-between; gap: 10px; padding: 12px 16px; border-bottom: 1px solid var(--border); background: var(--surface); }
+.otpl-editor-head > div:first-child { flex: 1; min-width: 0; }
+.otpl-name-input { width: 100%; padding: 6px 9px; margin-top: 4px; border: 1px solid var(--border); border-radius: var(--r-sm); background: var(--surface); color: var(--text); font: 650 15px var(--font-sans); }
+.otpl-editor-actions { display: flex; gap: 6px; align-self: flex-start; }
+.otpl-editor-actions button { display: inline-flex; align-items: center; gap: 5px; padding: 6px 11px; border: 1px solid var(--border); border-radius: var(--r-sm); background: var(--surface); color: var(--text); font: 600 11px var(--font-sans); cursor: pointer; }
+.otpl-editor-actions button:hover { background: var(--surface-sunken); }
+.otpl-editor-actions button.primary { background: var(--royal-600); color: white; border-color: var(--royal-600); }
+.otpl-editor-actions button.primary:hover { background: var(--royal-700); }
+.otpl-editor-actions button:disabled { opacity: .5; cursor: not-allowed; }
+
+.otpl-editor-body { display: grid; grid-template-columns: minmax(0, 1fr) 320px; gap: 14px; padding: 14px 16px; flex: 1; }
+.otpl-editor-fields { display: flex; flex-direction: column; gap: 10px; }
+.otpl-editor-fields label { display: grid; gap: 5px; font: 600 11px var(--font-sans); color: var(--text-muted); text-transform: uppercase; letter-spacing: .05em; }
+.otpl-editor-fields input, .otpl-editor-fields textarea { padding: 8px 10px; border: 1px solid var(--border); border-radius: var(--r-sm); background: var(--surface); color: var(--text); font: inherit; font-size: 13px; }
+
+.otpl-merge { padding: 10px 11px; border: 1px solid var(--border); border-radius: var(--r-sm); background: var(--surface-sunken); }
+.otpl-merge-pills { display: flex; flex-wrap: wrap; gap: 5px; }
+.otpl-merge-pill { padding: 3px 9px; border: 1px solid var(--royal-100); border-radius: 20px; background: var(--surface); color: var(--royal-700); font: 600 10.5px var(--font-mono); cursor: pointer; }
+.otpl-merge-pill:hover { background: var(--royal-050); }
+
+.otpl-preview { padding: 12px 14px; border: 1px solid var(--border); border-radius: var(--r-sm); background: var(--surface-sunken); display: flex; flex-direction: column; gap: 10px; max-height: 500px; overflow-y: auto; }
+.otpl-preview-head { display: flex; justify-content: space-between; align-items: center; gap: 8px; }
+.otpl-preview-head strong { display: inline-flex; align-items: center; gap: 5px; font: 650 12px var(--font-sans); color: var(--text); }
+.otpl-preview-head select { padding: 4px 8px; border: 1px solid var(--border); border-radius: var(--r-sm); background: var(--surface); font: 600 11px var(--font-sans); }
+.otpl-preview-field { display: flex; flex-direction: column; gap: 4px; }
+.otpl-preview-label { font: 700 10px var(--font-mono); color: var(--text-muted); text-transform: uppercase; letter-spacing: .06em; }
+.otpl-preview-value { padding: 8px 10px; border: 1px solid var(--border); border-radius: var(--r-sm); background: var(--surface); color: var(--text); font-size: 12px; white-space: pre-wrap; margin: 0; }
+
+.otpl-missing { display: flex; flex-direction: column; gap: 3px; padding: 9px 11px; border: 1px solid var(--crit-100); border-radius: var(--r-sm); background: var(--crit-050); color: var(--crit-700); font: 600 12px var(--font-sans); }
+.otpl-missing svg { display: inline; vertical-align: middle; margin-right: 4px; }
+
+.otpl-versions { padding: 14px 16px; border-top: 1px solid var(--border); background: var(--surface-sunken); }
+.otpl-versions-head { display: flex; justify-content: space-between; align-items: center; margin-bottom: 10px; }
+.otpl-versions-head button { padding: 4px 10px; border: 1px solid var(--border); border-radius: var(--r-sm); background: var(--surface); font: 600 11px var(--font-sans); cursor: pointer; }
+.otpl-version { display: flex; justify-content: space-between; align-items: center; padding: 8px 11px; margin-bottom: 5px; border: 1px solid var(--border); border-radius: var(--r-sm); background: var(--surface); font-size: 12px; }
+.otpl-version button { display: inline-flex; align-items: center; gap: 4px; padding: 5px 10px; border: 1px solid var(--border); border-radius: var(--r-sm); background: var(--surface); color: var(--text); font: 600 11px var(--font-sans); cursor: pointer; }
+.otpl-version button:disabled { opacity: .5; cursor: not-allowed; }
+
+/* Triggers table */
+.otpl-triggers { border: 1px solid var(--border); border-radius: var(--r-md); background: var(--surface); overflow-x: auto; }
+.otpl-triggers table { width: 100%; border-collapse: collapse; font-size: 12.5px; }
+.otpl-triggers thead th { text-align: left; padding: 10px 12px; border-bottom: 1px solid var(--border); font: 700 10.5px var(--font-mono); text-transform: uppercase; letter-spacing: .06em; color: var(--text-muted); background: var(--surface-sunken); }
+.otpl-triggers tbody td { padding: 10px 12px; border-bottom: 1px solid var(--border); vertical-align: top; }
+.otpl-triggers select { padding: 5px 9px; border: 1px solid var(--border); border-radius: var(--r-sm); background: var(--surface); color: var(--text); font: 600 11.5px var(--font-sans); }
+.otpl-triggers .otpl-mode-auto    { color: var(--ok-800, #0a5d2a); }
+.otpl-triggers .otpl-mode-confirm { color: var(--royal-700); }
+.otpl-triggers .otpl-mode-off     { color: var(--text-muted); }
+
+@media (max-width: 1050px) {
+  .otpl-templates { grid-template-columns: 1fr; }
+  .otpl-editor-body { grid-template-columns: 1fr; }
+}
+
 .onboarding-filter-row { display: flex; align-items: center; gap: 7px; flex-wrap: wrap; margin: 0 0 14px; }
 .onboarding-filter-chip { display: inline-flex; align-items: center; gap: 5px; padding: 5px 11px; border: 1px solid var(--border); border-radius: 20px; background: var(--surface); color: var(--text-muted); font: 600 11px var(--font-sans); cursor: pointer; }
 .onboarding-filter-chip:hover { color: var(--text); }

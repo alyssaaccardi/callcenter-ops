@@ -233,6 +233,42 @@ CREATE INDEX IF NOT EXISTS idx_candidates_archived ON candidates(archived_at);
 // before anyone runs the archiver.
 db.prepare("INSERT OR IGNORE INTO settings (key, value) VALUES ('retention_months', '0')").run();
 
+// Email template system
+ensureColumn('email_templates', 'key', 'TEXT');
+ensureColumn('email_templates', 'track', "TEXT NOT NULL DEFAULT 'all'");
+ensureColumn('email_templates', 'position', "TEXT NOT NULL DEFAULT 'all'");
+ensureColumn('email_templates', 'body_html', 'TEXT');
+ensureColumn('email_templates', 'active', 'INTEGER NOT NULL DEFAULT 1');
+ensureColumn('email_templates', 'version', 'INTEGER NOT NULL DEFAULT 1');
+
+// Backfill key from name for pre-existing rows
+db.exec("UPDATE email_templates SET key = name WHERE key IS NULL");
+// Unique index on (key, track, position) so templates can be scoped
+db.exec('CREATE UNIQUE INDEX IF NOT EXISTS idx_email_templates_scope ON email_templates(key, track, position)');
+
+db.exec(`
+CREATE TABLE IF NOT EXISTS email_template_versions (
+  id INTEGER PRIMARY KEY AUTOINCREMENT,
+  template_id INTEGER NOT NULL REFERENCES email_templates(id) ON DELETE CASCADE,
+  version INTEGER NOT NULL,
+  subject TEXT NOT NULL,
+  body TEXT NOT NULL,
+  body_html TEXT,
+  updated_by TEXT NOT NULL,
+  updated_at TEXT NOT NULL DEFAULT (datetime('now'))
+);
+CREATE INDEX IF NOT EXISTS idx_template_versions_template ON email_template_versions(template_id, version);
+
+CREATE TABLE IF NOT EXISTS template_triggers (
+  trigger_key TEXT PRIMARY KEY,
+  template_key TEXT NOT NULL,
+  send_mode TEXT NOT NULL DEFAULT 'confirm',
+  delay_minutes INTEGER NOT NULL DEFAULT 0,
+  updated_at TEXT NOT NULL DEFAULT (datetime('now')),
+  updated_by TEXT
+);
+`);
+
 // Interview outcome recorded when the card leaves Interview Set
 ensureColumn('interviews', 'outcome', 'TEXT');
 ensureColumn('interviews', 'outcome_notes', 'TEXT');

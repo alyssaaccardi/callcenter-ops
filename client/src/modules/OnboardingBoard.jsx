@@ -12,7 +12,8 @@ import LogCallModal from './LogCallModal';
 import FollowUpModal from './FollowUpModal';
 import SeparationModal from './SeparationModal';
 import OnboardingPeople from './OnboardingPeople';
-import { Users as UsersIcon } from 'lucide-react';
+import OnboardingTemplates from './OnboardingTemplates';
+import { Users as UsersIcon, Settings as SettingsIcon } from 'lucide-react';
 import './OnboardingBoard.css';
 
 const EMPTY_FORM = { name: '', email: '', phone: '', trackId: '', positionId: '' };
@@ -230,6 +231,15 @@ export default function OnboardingBoard() {
             >
               <UsersIcon size={14} /> People
             </button>
+            <button
+              type="button"
+              role="tab"
+              aria-selected={view === 'settings'}
+              className={view === 'settings' ? 'active' : ''}
+              onClick={() => setView('settings')}
+            >
+              <SettingsIcon size={14} /> Settings
+            </button>
           </div>
           {view === 'board' && (
             <button className="onboarding-add" type="button" onClick={() => setShowAdd(true)}>
@@ -260,6 +270,8 @@ export default function OnboardingBoard() {
         <OnboardingInbox />
       ) : view === 'people' ? (
         <OnboardingPeople onOpenCandidate={(id) => setDrawerCandidateId(id)} />
+      ) : view === 'settings' ? (
+        <OnboardingTemplates />
       ) : loading ? (
         <div className="onboarding-loading">Loading candidates…</div>
       ) : (
