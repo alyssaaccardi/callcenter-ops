@@ -145,6 +145,19 @@ CREATE TABLE IF NOT EXISTS settings (
   updated_at TEXT NOT NULL DEFAULT (datetime('now'))
 );
 
+CREATE TABLE IF NOT EXISTS gmail_connection (
+  id INTEGER PRIMARY KEY CHECK (id = 1),
+  email TEXT NOT NULL,
+  refresh_token_cipher TEXT NOT NULL,
+  refresh_token_iv TEXT NOT NULL,
+  refresh_token_tag TEXT NOT NULL,
+  last_history_id TEXT,
+  last_sync_at TEXT,
+  last_sync_error TEXT,
+  connected_by TEXT NOT NULL,
+  connected_at TEXT NOT NULL DEFAULT (datetime('now'))
+);
+
 CREATE INDEX IF NOT EXISTS idx_candidates_stage ON candidates(stage, created_at);
 CREATE INDEX IF NOT EXISTS idx_candidates_track_position ON candidates(track_id, position_id);
 CREATE INDEX IF NOT EXISTS idx_stage_history_candidate ON stage_history(candidate_id, created_at);
@@ -153,6 +166,24 @@ CREATE INDEX IF NOT EXISTS idx_email_messages_thread ON email_messages(thread_id
 CREATE INDEX IF NOT EXISTS idx_activity_log_created ON activity_log(created_at);
 CREATE INDEX IF NOT EXISTS idx_activity_log_target ON activity_log(target_type, target_id, created_at);
 `);
+
+function ensureColumn(table, column, definition) {
+  const cols = db.prepare(`PRAGMA table_info(${table})`).all();
+  if (!cols.some(c => c.name === column)) {
+    db.exec(`ALTER TABLE ${table} ADD COLUMN ${column} ${definition}`);
+  }
+}
+
+ensureColumn('interviews', 'interviewer_email', 'TEXT');
+ensureColumn('interviews', 'interviewer_name', 'TEXT');
+ensureColumn('interviews', 'notes', 'TEXT');
+ensureColumn('interviews', 'candidate_invited', 'INTEGER NOT NULL DEFAULT 0');
+ensureColumn('interviews', 'email_message_id', 'TEXT');
+ensureColumn('interviews', 'email_subject', 'TEXT');
+ensureColumn('interviews', 'email_to', 'TEXT');
+ensureColumn('interviews', 'status', "TEXT NOT NULL DEFAULT 'scheduled'");
+
+db.exec('CREATE INDEX IF NOT EXISTS idx_interviews_candidate ON interviews(candidate_id, status)');
 
 const seedTrack = db.prepare('INSERT OR IGNORE INTO tracks (key, name) VALUES (?, ?)');
 seedTrack.run('us', 'US');

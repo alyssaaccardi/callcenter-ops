@@ -34,6 +34,11 @@ sessions.db
 sessions.db-wal
 sessions.db-shm
 
+# Onboarding candidate pipeline database
+onboarding.db
+onboarding.db-wal
+onboarding.db-shm
+
 # Mitel queue poller runtime log (grows multi-MB; local-only)
 mitel-poller/poller.log
 mitel-poller/*.log

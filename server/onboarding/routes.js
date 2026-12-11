@@ -1,13 +1,54 @@
 const express = require('express');
 const crypto = require('crypto');
+const fs = require('fs');
+const path = require('path');
 const { db } = require('./db');
+const templates = require('./templates');
+const google = require('./services/google');
+const gmail = require('./services/gmail');
 
 const router = express.Router();
 const STAGES = ['New', 'Rejected', 'Call for Interview', 'Interview Set', 'Training Scheduled'];
+const ONBOARDING_USER_ROLES = new Set(['super_admin', 'onboarding']);
+const USERS_FILE = path.join(__dirname, '..', '..', 'users.json');
+const APPLICATION_BASE_URL = process.env.ONBOARDING_APP_BASE_URL || 'https://ops.answeringlegal.com';
 const clients = new Set();
+
+templates.seedDefaults();
 
 function actor(req) {
   return req.user?.email || req.user?.name || 'Unknown user';
+}
+
+function isSuperAdmin(req) {
+  if (!req.user) return false;
+  const roles = [req.user.role, ...(req.user.additionalRoles || [])].filter(Boolean);
+  return roles.includes('super_admin');
+}
+
+function requireSuperAdmin(req, res, next) {
+  if (!isSuperAdmin(req)) return res.status(403).json({ error: 'Super admin required' });
+  next();
+}
+
+function loadUsers() {
+  try {
+    return JSON.parse(fs.readFileSync(USERS_FILE, 'utf8'));
+  } catch (_) {
+    return {};
+  }
+}
+
+function listInterviewers() {
+  const users = loadUsers();
+  const result = [];
+  for (const [email, info] of Object.entries(users)) {
+    const roles = new Set([info.role, ...(info.additionalRoles || [])].filter(Boolean));
+    if ([...roles].some(r => ONBOARDING_USER_ROLES.has(r))) {
+      result.push({ email, name: info.name || email, role: info.role });
+    }
+  }
+  return result.sort((a, b) => a.name.localeCompare(b.name));
 }
 
 function recordActivity(user, action, targetType, targetId, payload = {}) {
@@ -28,6 +69,34 @@ function broadcast(payload) {
   }
 }
 
+function toSqlDate(date) {
+  return date.toISOString().slice(0, 19).replace('T', ' ');
+}
+
+function sqlDateToDate(value) {
+  // Stored as 'YYYY-MM-DD HH:MM:SS' UTC
+  return new Date(`${String(value).replace(' ', 'T')}Z`);
+}
+
+function fetchCandidate(id) {
+  return db.prepare(`
+    SELECT c.*, t.name AS track, t.key AS track_key,
+           p.name AS position, p.key AS position_key
+    FROM candidates c
+    JOIN tracks t ON t.id = c.track_id
+    JOIN positions p ON p.id = c.position_id
+    WHERE c.id = ?
+  `).get(id);
+}
+
+function fetchActiveInterview(candidateId) {
+  return db.prepare(`
+    SELECT * FROM interviews
+    WHERE candidate_id = ? AND status = 'scheduled'
+    ORDER BY id DESC LIMIT 1
+  `).get(candidateId);
+}
+
 function getBoard() {
   const candidates = db.prepare(`
     SELECT c.*, t.name AS track, t.key AS track_key,
@@ -37,6 +106,14 @@ function getBoard() {
     JOIN positions p ON p.id = c.position_id
     ORDER BY c.created_at DESC, c.id DESC
   `).all();
+
+  const interviewRows = db.prepare(`
+    SELECT * FROM interviews WHERE status = 'scheduled'
+  `).all();
+  const interviewsByCandidate = Object.create(null);
+  for (const iv of interviewRows) interviewsByCandidate[iv.candidate_id] = iv;
+  for (const c of candidates) c.interview = interviewsByCandidate[c.id] || null;
+
   const tracks = db.prepare('SELECT id, key, name FROM tracks WHERE active = 1 ORDER BY name').all();
   const positions = db.prepare(`
     SELECT id, track_id, key, name FROM positions WHERE active = 1 ORDER BY name
@@ -51,6 +128,10 @@ function getBoard() {
 
 router.get('/', (req, res) => {
   res.json(getBoard());
+});
+
+router.get('/interviewers', (req, res) => {
+  res.json({ interviewers: listInterviewers() });
 });
 
 router.get('/stream', (req, res) => {
@@ -71,6 +152,19 @@ router.get('/stream', (req, res) => {
   req.on('close', () => {
     clearInterval(heartbeat);
     clients.delete(res);
+  });
+});
+
+router.get('/candidates/:id', (req, res) => {
+  const candidateId = Number(req.params.id);
+  if (!Number.isInteger(candidateId) || candidateId < 1) {
+    return res.status(400).json({ error: 'Invalid candidate id' });
+  }
+  const candidate = fetchCandidate(candidateId);
+  if (!candidate) return res.status(404).json({ error: 'Candidate not found' });
+  res.json({
+    candidate,
+    interview: fetchActiveInterview(candidateId),
   });
 });
 
@@ -129,6 +223,12 @@ router.patch('/candidates/:id/stage', (req, res) => {
     return res.status(400).json({ error: 'Invalid candidate id' });
   }
   if (!STAGES.includes(stage)) return res.status(400).json({ error: 'Invalid candidate stage' });
+  if (stage === 'Interview Set') {
+    return res.status(409).json({
+      error: 'Use the interview scheduler to move a candidate to Interview Set.',
+      code: 'needs_interview_modal',
+    });
+  }
 
   const user = actor(req);
   const update = db.transaction(() => {
@@ -157,6 +257,499 @@ router.patch('/candidates/:id/stage', (req, res) => {
   } catch (error) {
     console.error('[onboarding] Failed to update candidate stage:', error.message);
     res.status(500).json({ error: 'Could not update candidate stage' });
+  }
+});
+
+// ─── Interview scheduling ───────────────────────────────────────────────────
+
+function validateInterviewInput(body) {
+  const startAt = typeof body?.startAt === 'string' ? body.startAt.trim() : '';
+  const durationMin = Number(body?.durationMin ?? 30);
+  const interviewerEmail = typeof body?.interviewerEmail === 'string'
+    ? body.interviewerEmail.trim().toLowerCase()
+    : '';
+  const notes = typeof body?.notes === 'string' ? body.notes : '';
+  const inviteCandidate = Boolean(body?.inviteCandidate);
+
+  if (!startAt) return { error: 'Start time is required' };
+  const start = new Date(startAt);
+  if (isNaN(start.getTime())) return { error: 'Invalid start time' };
+  if (!Number.isFinite(durationMin) || durationMin < 5 || durationMin > 600) {
+    return { error: 'Duration must be between 5 and 600 minutes' };
+  }
+  if (!interviewerEmail) return { error: 'Interviewer is required' };
+
+  const interviewer = listInterviewers().find(u => u.email === interviewerEmail);
+  if (!interviewer) return { error: 'Interviewer is not an onboarding user' };
+
+  const end = new Date(start.getTime() + durationMin * 60000);
+  return { start, end, durationMin, interviewerEmail, interviewer, notes, inviteCandidate };
+}
+
+router.post('/candidates/:id/interview/preview', (req, res) => {
+  const candidateId = Number(req.params.id);
+  if (!Number.isInteger(candidateId)) return res.status(400).json({ error: 'Invalid candidate id' });
+  const candidate = fetchCandidate(candidateId);
+  if (!candidate) return res.status(404).json({ error: 'Candidate not found' });
+
+  const parsed = validateInterviewInput(req.body);
+  if (parsed.error) return res.status(400).json({ error: parsed.error });
+
+  const template = templates.getTemplate('interview_set');
+  const merge = templates.buildInterviewMerge({
+    candidate,
+    start: parsed.start,
+    durationMin: parsed.durationMin,
+    interviewer: parsed.interviewer,
+    notes: parsed.notes,
+    meetLink: null,
+    applicationBaseUrl: APPLICATION_BASE_URL,
+  });
+
+  res.json({
+    to: candidate.email || '',
+    subject: templates.render(template.subject, merge),
+    body: templates.render(template.body, merge),
+  });
+});
+
+router.post('/candidates/:id/interview', async (req, res) => {
+  const candidateId = Number(req.params.id);
+  if (!Number.isInteger(candidateId)) return res.status(400).json({ error: 'Invalid candidate id' });
+  const candidate = fetchCandidate(candidateId);
+  if (!candidate) return res.status(404).json({ error: 'Candidate not found' });
+
+  const existing = fetchActiveInterview(candidateId);
+  if (existing) {
+    return res.status(409).json({
+      error: 'An interview is already scheduled. Reschedule or cancel it first.',
+      interview: existing,
+    });
+  }
+
+  const parsed = validateInterviewInput(req.body);
+  if (parsed.error) return res.status(400).json({ error: parsed.error });
+  if (parsed.start.getTime() < Date.now()) {
+    return res.status(400).json({ error: 'Start time must be in the future' });
+  }
+
+  const recipientEmail = typeof req.body?.recipientEmail === 'string'
+    ? req.body.recipientEmail.trim()
+    : (candidate.email || '');
+  const subject = typeof req.body?.subject === 'string' ? req.body.subject.trim() : '';
+  const bodyText = typeof req.body?.body === 'string' ? req.body.body : '';
+  if (!recipientEmail) return res.status(400).json({ error: 'Candidate email is required to send the invite' });
+  if (!subject || !bodyText) return res.status(400).json({ error: 'Email subject and body are required' });
+
+  const user = actor(req);
+
+  let eventId;
+  let meetLink;
+  try {
+    const event = await google.createInterviewEvent({
+      candidate,
+      start: parsed.start,
+      end: parsed.end,
+      attendees: parsed.inviteCandidate && candidate.email ? [candidate.email] : [],
+      notes: parsed.notes,
+    });
+    eventId = event.eventId;
+    meetLink = event.meetLink;
+  } catch (error) {
+    console.error('[onboarding] createInterviewEvent failed:', error.message);
+    return res.status(502).json({ error: 'Could not create the calendar event. Try again.' });
+  }
+
+  const renderedBody = bodyText.replace(/\{\{\s*meet_link\s*\}\}/gi, meetLink);
+  let emailMessageId = null;
+  let emailError = null;
+  try {
+    const sent = await google.sendEmail({ to: recipientEmail, subject, body: renderedBody });
+    emailMessageId = sent.messageId;
+  } catch (error) {
+    emailError = error.message || 'Email send failed';
+    console.error('[onboarding] sendEmail failed:', emailError);
+  }
+
+  let interviewId;
+  try {
+    const persist = db.transaction(() => {
+      const result = db.prepare(`
+        INSERT INTO interviews
+          (candidate_id, calendar_event_id, meet_link, start_at, end_at,
+           interviewer_email, interviewer_name, notes, candidate_invited,
+           email_message_id, email_subject, email_to, status, created_by)
+        VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, 'scheduled', ?)
+      `).run(
+        candidateId, eventId, meetLink,
+        toSqlDate(parsed.start), toSqlDate(parsed.end),
+        parsed.interviewer.email, parsed.interviewer.name, parsed.notes || null,
+        parsed.inviteCandidate ? 1 : 0,
+        emailMessageId, subject, recipientEmail, user,
+      );
+      db.prepare("UPDATE candidates SET stage = 'Interview Set', updated_at = datetime('now') WHERE id = ?")
+        .run(candidateId);
+      db.prepare(`
+        INSERT INTO stage_history (candidate_id, from_stage, to_stage, changed_by)
+        VALUES (?, ?, 'Interview Set', ?)
+      `).run(candidateId, candidate.stage, user);
+      recordActivity(user, 'interview_scheduled', 'candidate', candidateId, {
+        name: candidate.name,
+        interviewer: parsed.interviewer.name,
+        start: parsed.start.toISOString(),
+        email_sent: Boolean(emailMessageId),
+        stub: google.isStub,
+      });
+      return result.lastInsertRowid;
+    });
+    interviewId = persist();
+  } catch (error) {
+    console.error('[onboarding] Failed to persist interview:', error.message);
+    try { await google.cancelInterviewEvent(eventId); } catch (_) {}
+    return res.status(500).json({ error: 'Could not save the interview. The calendar event was rolled back.' });
+  }
+
+  broadcast({ type: 'refresh' });
+  res.status(201).json({
+    interviewId,
+    meetLink,
+    emailSent: Boolean(emailMessageId),
+    emailError,
+    stub: google.isStub,
+  });
+});
+
+router.patch('/interviews/:id', async (req, res) => {
+  const interviewId = Number(req.params.id);
+  if (!Number.isInteger(interviewId)) return res.status(400).json({ error: 'Invalid interview id' });
+  const interview = db.prepare('SELECT * FROM interviews WHERE id = ?').get(interviewId);
+  if (!interview) return res.status(404).json({ error: 'Interview not found' });
+  if (interview.status !== 'scheduled') {
+    return res.status(409).json({ error: 'Interview is not active' });
+  }
+  const candidate = fetchCandidate(interview.candidate_id);
+  if (!candidate) return res.status(404).json({ error: 'Candidate not found' });
+
+  const parsed = validateInterviewInput(req.body);
+  if (parsed.error) return res.status(400).json({ error: parsed.error });
+  if (parsed.start.getTime() < Date.now()) {
+    return res.status(400).json({ error: 'Start time must be in the future' });
+  }
+
+  const recipientEmail = typeof req.body?.recipientEmail === 'string'
+    ? req.body.recipientEmail.trim()
+    : (interview.email_to || candidate.email || '');
+  const subject = typeof req.body?.subject === 'string' ? req.body.subject.trim() : '';
+  const bodyText = typeof req.body?.body === 'string' ? req.body.body : '';
+  if (!recipientEmail) return res.status(400).json({ error: 'Candidate email is required to send the update' });
+  if (!subject || !bodyText) return res.status(400).json({ error: 'Email subject and body are required' });
+
+  const user = actor(req);
+
+  try {
+    await google.updateInterviewEvent(interview.calendar_event_id, {
+      candidate,
+      start: parsed.start,
+      end: parsed.end,
+      attendees: parsed.inviteCandidate && candidate.email ? [candidate.email] : [],
+      notes: parsed.notes,
+      meetLink: interview.meet_link,
+    });
+  } catch (error) {
+    console.error('[onboarding] updateInterviewEvent failed:', error.message);
+    return res.status(502).json({ error: 'Could not update the calendar event. Try again.' });
+  }
+
+  const renderedBody = bodyText.replace(/\{\{\s*meet_link\s*\}\}/gi, interview.meet_link || '');
+  let emailMessageId = null;
+  let emailError = null;
+  try {
+    const sent = await google.sendEmail({ to: recipientEmail, subject, body: renderedBody });
+    emailMessageId = sent.messageId;
+  } catch (error) {
+    emailError = error.message || 'Email send failed';
+    console.error('[onboarding] sendEmail failed on reschedule:', emailError);
+  }
+
+  try {
+    db.prepare(`
+      UPDATE interviews
+      SET start_at = ?, end_at = ?,
+          interviewer_email = ?, interviewer_name = ?,
+          notes = ?, candidate_invited = ?,
+          email_message_id = ?, email_subject = ?, email_to = ?
+      WHERE id = ?
+    `).run(
+      toSqlDate(parsed.start), toSqlDate(parsed.end),
+      parsed.interviewer.email, parsed.interviewer.name,
+      parsed.notes || null, parsed.inviteCandidate ? 1 : 0,
+      emailMessageId, subject, recipientEmail, interviewId,
+    );
+    recordActivity(user, 'interview_rescheduled', 'candidate', interview.candidate_id, {
+      name: candidate.name,
+      interview_id: interviewId,
+      interviewer: parsed.interviewer.name,
+      start: parsed.start.toISOString(),
+      email_sent: Boolean(emailMessageId),
+    });
+  } catch (error) {
+    console.error('[onboarding] Failed to save rescheduled interview:', error.message);
+    return res.status(500).json({ error: 'Could not save the rescheduled interview.' });
+  }
+
+  broadcast({ type: 'refresh' });
+  res.json({
+    interviewId,
+    meetLink: interview.meet_link,
+    emailSent: Boolean(emailMessageId),
+    emailError,
+    stub: google.isStub,
+  });
+});
+
+router.delete('/interviews/:id', async (req, res) => {
+  const interviewId = Number(req.params.id);
+  if (!Number.isInteger(interviewId)) return res.status(400).json({ error: 'Invalid interview id' });
+  const interview = db.prepare('SELECT * FROM interviews WHERE id = ?').get(interviewId);
+  if (!interview) return res.status(404).json({ error: 'Interview not found' });
+  if (interview.status !== 'scheduled') return res.json({ ok: true, alreadyCancelled: true });
+
+  try {
+    await google.cancelInterviewEvent(interview.calendar_event_id);
+  } catch (error) {
+    console.error('[onboarding] cancelInterviewEvent failed:', error.message);
+    return res.status(502).json({ error: 'Could not cancel the calendar event. Try again.' });
+  }
+
+  const user = actor(req);
+  const candidate = fetchCandidate(interview.candidate_id);
+  try {
+    db.prepare("UPDATE interviews SET status = 'cancelled' WHERE id = ?").run(interviewId);
+    recordActivity(user, 'interview_cancelled', 'candidate', interview.candidate_id, {
+      name: candidate?.name,
+      interview_id: interviewId,
+    });
+  } catch (error) {
+    console.error('[onboarding] Failed to cancel interview:', error.message);
+    return res.status(500).json({ error: 'Could not update the interview record.' });
+  }
+
+  broadcast({ type: 'refresh' });
+  res.json({ ok: true, stub: google.isStub });
+});
+
+router.post('/interviews/:id/retry-send', async (req, res) => {
+  const interviewId = Number(req.params.id);
+  if (!Number.isInteger(interviewId)) return res.status(400).json({ error: 'Invalid interview id' });
+  const interview = db.prepare('SELECT * FROM interviews WHERE id = ?').get(interviewId);
+  if (!interview) return res.status(404).json({ error: 'Interview not found' });
+  if (interview.status !== 'scheduled') return res.status(409).json({ error: 'Interview is not active' });
+  if (interview.email_message_id) return res.status(409).json({ error: 'Email was already sent' });
+
+  const candidate = fetchCandidate(interview.candidate_id);
+  if (!candidate) return res.status(404).json({ error: 'Candidate not found' });
+
+  const start = sqlDateToDate(interview.start_at);
+  const end = sqlDateToDate(interview.end_at);
+  const durationMin = Math.max(5, Math.round((end.getTime() - start.getTime()) / 60000));
+  const template = templates.getTemplate('interview_set');
+  const merge = templates.buildInterviewMerge({
+    candidate,
+    start,
+    durationMin,
+    interviewer: { name: interview.interviewer_name, email: interview.interviewer_email },
+    notes: interview.notes,
+    meetLink: interview.meet_link,
+    applicationBaseUrl: APPLICATION_BASE_URL,
+  });
+  const subject = interview.email_subject || templates.render(template.subject, merge);
+  const body = templates.render(template.body, merge);
+  const to = interview.email_to || candidate.email || '';
+  if (!to) return res.status(400).json({ error: 'Candidate has no email on file' });
+
+  try {
+    const sent = await google.sendEmail({ to, subject, body });
+    db.prepare('UPDATE interviews SET email_message_id = ?, email_subject = ?, email_to = ? WHERE id = ?')
+      .run(sent.messageId, subject, to, interviewId);
+    recordActivity(actor(req), 'interview_email_retried', 'candidate', interview.candidate_id, {
+      name: candidate.name,
+      interview_id: interviewId,
+    });
+    broadcast({ type: 'refresh' });
+    res.json({ ok: true, messageId: sent.messageId, stub: google.isStub });
+  } catch (error) {
+    console.error('[onboarding] retry sendEmail failed:', error.message);
+    res.status(502).json({ error: 'Email send failed. Try again.' });
+  }
+});
+
+// ─── Calendar (shared onboarding calendar) ──────────────────────────────────
+
+router.get('/calendar/health', async (req, res) => {
+  try {
+    const health = await google.checkCalendarAccess();
+    res.json(health);
+  } catch (error) {
+    console.error('[onboarding] calendar health check failed:', error.message);
+    res.status(500).json({ error: 'Health check failed' });
+  }
+});
+
+router.get('/calendar/events', (req, res) => {
+  const now = toSqlDate(new Date());
+  const typeFilter = typeof req.query.type === 'string' ? req.query.type : '';
+
+  const interviews = typeFilter === 'training' ? [] : db.prepare(`
+    SELECT i.id, i.start_at, i.end_at, i.meet_link, i.interviewer_name, i.interviewer_email,
+           i.calendar_event_id, i.status,
+           c.id AS candidate_id, c.name AS candidate_name, c.email AS candidate_email,
+           p.name AS position, t.name AS track
+    FROM interviews i
+    JOIN candidates c ON c.id = i.candidate_id
+    JOIN positions p ON p.id = c.position_id
+    JOIN tracks t ON t.id = c.track_id
+    WHERE i.status = 'scheduled' AND i.start_at >= ?
+    ORDER BY i.start_at ASC
+    LIMIT 100
+  `).all(now).map(row => ({
+    type: 'interview',
+    id: row.id,
+    summary: `Interview – ${row.candidate_name}${row.position ? ` – ${row.position}` : ''}`,
+    start_at: row.start_at,
+    end_at: row.end_at,
+    meet_link: row.meet_link,
+    calendar_event_id: row.calendar_event_id,
+    interviewer_name: row.interviewer_name,
+    interviewer_email: row.interviewer_email,
+    candidate_id: row.candidate_id,
+    candidate_name: row.candidate_name,
+    position: row.position,
+    track: row.track,
+  }));
+
+  const trainings = typeFilter === 'interview' ? [] : db.prepare(`
+    SELECT id, title, start_at, end_at, meet_link, capacity, calendar_event_id
+    FROM training_sessions
+    WHERE start_at >= ?
+    ORDER BY start_at ASC
+    LIMIT 100
+  `).all(now).map(row => ({
+    type: 'training',
+    id: row.id,
+    summary: `Training – ${row.title}`,
+    start_at: row.start_at,
+    end_at: row.end_at,
+    meet_link: row.meet_link,
+    calendar_event_id: row.calendar_event_id,
+    capacity: row.capacity,
+  }));
+
+  const events = [...interviews, ...trainings]
+    .sort((a, b) => (a.start_at || '').localeCompare(b.start_at || ''));
+
+  res.json({
+    calendarId: google.CALENDAR_ID,
+    source: 'database',
+    stub: google.isStub,
+    events,
+  });
+});
+
+// ─── Gmail (shared mailbox inbox) ───────────────────────────────────────────
+
+router.get('/gmail/status', (req, res) => {
+  const status = gmail.getConnectionStatus();
+  // Non-super_admins see redacted status (no callbackUrl / configGaps details)
+  if (!isSuperAdmin(req)) {
+    return res.json({
+      connected: status.connected,
+      email: status.email,
+      lastSyncAt: status.lastSyncAt,
+      ready: status.ready,
+    });
+  }
+  res.json(status);
+});
+
+router.get('/gmail/connect', requireSuperAdmin, (req, res) => {
+  const gaps = gmail.configurationGaps();
+  if (gaps.length) {
+    return res.status(400).json({
+      error: `Missing environment variables: ${gaps.join(', ')}. Set them and restart the server.`,
+      configGaps: gaps,
+    });
+  }
+  const state = gmail.generateState();
+  req.session.gmailOAuthState = state;
+  res.redirect(gmail.generateAuthUrl(state));
+});
+
+router.get('/gmail/callback', requireSuperAdmin, async (req, res) => {
+  const { code, state, error: oauthError } = req.query;
+  const expectedState = req.session?.gmailOAuthState;
+  delete req.session.gmailOAuthState;
+
+  if (oauthError) {
+    return res.redirect(`/?onboarding_connect=error&reason=${encodeURIComponent(String(oauthError))}`);
+  }
+  if (!code || !state || state !== expectedState) {
+    return res.redirect('/?onboarding_connect=error&reason=state_mismatch');
+  }
+
+  try {
+    const { email } = await gmail.handleCallback(String(code), actor(req));
+    recordActivity(actor(req), 'gmail_connected', 'gmail_connection', 1, { email });
+    broadcast({ type: 'refresh' });
+    res.redirect('/?onboarding_connect=ok');
+  } catch (error) {
+    console.error('[onboarding] gmail OAuth callback failed:', error.message);
+    res.redirect(`/?onboarding_connect=error&reason=${encodeURIComponent(error.message || 'unknown')}`);
+  }
+});
+
+router.post('/gmail/disconnect', requireSuperAdmin, (req, res) => {
+  const { previousEmail } = gmail.disconnect();
+  recordActivity(actor(req), 'gmail_disconnected', 'gmail_connection', 1, { email: previousEmail });
+  broadcast({ type: 'refresh' });
+  res.json({ ok: true, previousEmail });
+});
+
+router.post('/gmail/resync', requireSuperAdmin, async (req, res) => {
+  try {
+    await gmail.initialSync();
+    res.json({ ok: true });
+  } catch (error) {
+    if (error.code === 'NOT_IMPLEMENTED') {
+      return res.status(501).json({ error: error.message, code: 'NOT_IMPLEMENTED' });
+    }
+    console.error('[onboarding] resync failed:', error.message);
+    res.status(500).json({ error: error.message || 'Resync failed' });
+  }
+});
+
+router.get('/inbox/threads', async (req, res) => {
+  const status = gmail.getConnectionStatus();
+  if (!status.connected) {
+    return res.json({
+      connected: false,
+      threads: [],
+      message: 'Shared mailbox is not connected yet.',
+    });
+  }
+  try {
+    const threads = await gmail.listThreads({ query: req.query.q || '', tab: req.query.tab || 'inbox' });
+    res.json({ connected: true, threads });
+  } catch (error) {
+    if (error.code === 'NOT_IMPLEMENTED') {
+      return res.json({
+        connected: true,
+        threads: [],
+        message: 'Sync engine not yet wired. Connection is live — threads will populate once the sync engine is enabled.',
+        pending: true,
+      });
+    }
+    console.error('[onboarding] listThreads failed:', error.message);
+    res.status(500).json({ error: error.message });
   }
 });
 

@@ -1,15 +1,33 @@
 import { useCallback, useEffect, useMemo, useState } from 'react';
-import { Plus, Users, Activity, GripVertical, X } from 'lucide-react';
+import { Plus, Users, Activity, GripVertical, X, Calendar, CalendarDays, Inbox, Video, RotateCcw, Trash2, AlertTriangle } from 'lucide-react';
 import api from '../api';
+import InterviewModal from './InterviewModal';
+import OnboardingCalendar from './OnboardingCalendar';
+import OnboardingInbox from './OnboardingInbox';
 import './OnboardingBoard.css';
 
 const EMPTY_FORM = { name: '', email: '', phone: '', trackId: '', positionId: '' };
+const INTERVIEW_STAGE = 'Interview Set';
 
 function displayActivity(item) {
   const name = item.payload?.name || 'Candidate';
   if (item.action === 'candidate_created') return `${item.user} added ${name}`;
   if (item.action === 'stage_changed') return `${item.user} moved ${name} to ${item.payload.to}`;
+  if (item.action === 'interview_scheduled') return `${item.user} scheduled an interview for ${name}`;
+  if (item.action === 'interview_rescheduled') return `${item.user} rescheduled ${name}'s interview`;
+  if (item.action === 'interview_cancelled') return `${item.user} cancelled ${name}'s interview`;
+  if (item.action === 'interview_email_retried') return `${item.user} resent the interview email for ${name}`;
   return `${item.user} updated ${item.target_type}`;
+}
+
+function formatInterviewTime(sqlDate) {
+  if (!sqlDate) return '';
+  const d = new Date(`${String(sqlDate).replace(' ', 'T')}Z`);
+  return new Intl.DateTimeFormat('en-US', {
+    timeZone: 'America/New_York',
+    weekday: 'short', month: 'short', day: 'numeric',
+    hour: 'numeric', minute: '2-digit',
+  }).format(d) + ' ET';
 }
 
 export default function OnboardingBoard() {
@@ -20,6 +38,9 @@ export default function OnboardingBoard() {
   const [form, setForm] = useState(EMPTY_FORM);
   const [saving, setSaving] = useState(false);
   const [draggedId, setDraggedId] = useState(null);
+  const [interviewTarget, setInterviewTarget] = useState(null);
+  const [view, setView] = useState('board');
+  // { candidate, interview?: existing when rescheduling }
 
   const loadBoard = useCallback(async () => {
     try {
@@ -46,7 +67,7 @@ export default function OnboardingBoard() {
 
   const positions = useMemo(
     () => board.positions.filter(position => String(position.track_id) === String(form.trackId)),
-    [board.positions, form.trackId]
+    [board.positions, form.trackId],
   );
   const countByStage = useMemo(() => {
     const counts = Object.fromEntries(board.stages.map(stage => [stage, 0]));
@@ -82,10 +103,16 @@ export default function OnboardingBoard() {
     }
   }
 
-  async function moveCandidate(candidateId, stage) {
+  async function moveCandidate(candidate, stage) {
     setError('');
+    if (stage === INTERVIEW_STAGE) {
+      // Open interview scheduler instead of moving.
+      // If an interview already exists (shouldn't on "move", but just in case), reschedule it.
+      setInterviewTarget({ candidate, interview: candidate.interview || null });
+      return;
+    }
     try {
-      await api.patch(`/api/onboarding/candidates/${candidateId}/stage`, { stage });
+      await api.patch(`/api/onboarding/candidates/${candidate.id}/stage`, { stage });
       await loadBoard();
     } catch (requestError) {
       setError(requestError.response?.data?.error || 'Could not move candidate.');
@@ -95,8 +122,22 @@ export default function OnboardingBoard() {
   function onDrop(event, stage) {
     event.preventDefault();
     const candidateId = Number(event.dataTransfer.getData('text/plain'));
-    if (candidateId) moveCandidate(candidateId, stage);
+    const candidate = board.candidates.find(c => c.id === candidateId);
     setDraggedId(null);
+    if (candidate) moveCandidate(candidate, stage);
+  }
+
+  async function cancelInterview(interview, candidateName) {
+    if (!window.confirm(`Cancel the interview for ${candidateName}? The candidate will NOT be moved out of Interview Set automatically.`)) {
+      return;
+    }
+    setError('');
+    try {
+      await api.delete(`/api/onboarding/interviews/${interview.id}`);
+      await loadBoard();
+    } catch (requestError) {
+      setError(requestError.response?.data?.error || 'Could not cancel the interview.');
+    }
   }
 
   return (
@@ -107,14 +148,51 @@ export default function OnboardingBoard() {
           <h1>Onboarding</h1>
           <p>Shared candidate pipeline · {board.candidates.length} candidates</p>
         </div>
-        <button className="onboarding-add" type="button" onClick={() => setShowAdd(true)}>
-          <Plus size={17} /> Add candidate
-        </button>
+        <div className="onboarding-header-actions">
+          <div className="onboarding-tabs" role="tablist">
+            <button
+              type="button"
+              role="tab"
+              aria-selected={view === 'board'}
+              className={view === 'board' ? 'active' : ''}
+              onClick={() => setView('board')}
+            >
+              <Users size={14} /> Board
+            </button>
+            <button
+              type="button"
+              role="tab"
+              aria-selected={view === 'calendar'}
+              className={view === 'calendar' ? 'active' : ''}
+              onClick={() => setView('calendar')}
+            >
+              <CalendarDays size={14} /> Calendar
+            </button>
+            <button
+              type="button"
+              role="tab"
+              aria-selected={view === 'inbox'}
+              className={view === 'inbox' ? 'active' : ''}
+              onClick={() => setView('inbox')}
+            >
+              <Inbox size={14} /> Inbox
+            </button>
+          </div>
+          {view === 'board' && (
+            <button className="onboarding-add" type="button" onClick={() => setShowAdd(true)}>
+              <Plus size={17} /> Add candidate
+            </button>
+          )}
+        </div>
       </header>
 
       {error && <div className="onboarding-error" role="alert">{error}</div>}
 
-      {loading ? (
+      {view === 'calendar' ? (
+        <OnboardingCalendar />
+      ) : view === 'inbox' ? (
+        <OnboardingInbox />
+      ) : loading ? (
         <div className="onboarding-loading">Loading candidates…</div>
       ) : (
         <div className="onboarding-layout">
@@ -151,12 +229,61 @@ export default function OnboardingBoard() {
                         <span>{candidate.track}</span>
                         <span>{candidate.position}</span>
                       </div>
+
+                      {stage === INTERVIEW_STAGE && candidate.interview && (
+                        <div className="onboarding-interview">
+                          <div className="onboarding-interview-row">
+                            <Calendar size={12} /> {formatInterviewTime(candidate.interview.start_at)}
+                          </div>
+                          {candidate.interview.interviewer_name && (
+                            <div className="onboarding-interview-row">
+                              <Users size={12} /> {candidate.interview.interviewer_name}
+                            </div>
+                          )}
+                          {candidate.interview.meet_link && (
+                            <div className="onboarding-interview-row">
+                              <Video size={12} />
+                              <a href={candidate.interview.meet_link} target="_blank" rel="noreferrer">Meet link</a>
+                            </div>
+                          )}
+                          {!candidate.interview.email_message_id && (
+                            <div className="onboarding-interview-warn">
+                              <AlertTriangle size={11} /> Email not sent
+                            </div>
+                          )}
+                          <div className="onboarding-interview-actions">
+                            <button
+                              type="button"
+                              onClick={() => setInterviewTarget({ candidate, interview: candidate.interview })}
+                            >
+                              <RotateCcw size={11} /> Reschedule
+                            </button>
+                            <button
+                              type="button"
+                              className="danger"
+                              onClick={() => cancelInterview(candidate.interview, candidate.name)}
+                            >
+                              <Trash2 size={11} /> Cancel
+                            </button>
+                          </div>
+                        </div>
+                      )}
+
+                      {stage === INTERVIEW_STAGE && !candidate.interview && (
+                        <div className="onboarding-interview-missing">
+                          No interview on record. <button
+                            type="button"
+                            onClick={() => setInterviewTarget({ candidate, interview: null })}
+                          >Schedule one</button>
+                        </div>
+                      )}
+
                       <label className="onboarding-move">
                         <span>Move to</span>
                         <select
                           value={candidate.stage}
                           aria-label={`Move ${candidate.name} to stage`}
-                          onChange={event => moveCandidate(candidate.id, event.target.value)}
+                          onChange={event => moveCandidate(candidate, event.target.value)}
                         >
                           {board.stages.map(option => <option key={option} value={option}>{option}</option>)}
                         </select>
@@ -208,6 +335,15 @@ export default function OnboardingBoard() {
             </footer>
           </form>
         </div>
+      )}
+
+      {interviewTarget && (
+        <InterviewModal
+          candidate={interviewTarget.candidate}
+          interview={interviewTarget.interview}
+          onClose={() => setInterviewTarget(null)}
+          onComplete={() => { void loadBoard(); }}
+        />
       )}
     </section>
   );
