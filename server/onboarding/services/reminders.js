@@ -37,8 +37,14 @@ async function sendTemplate({ templateKey, candidate, interview, training, to })
     sender: { name: 'Answering Legal Recruiting', email: 'system@onboarding' },
     applicationBaseUrl: APPLICATION_BASE_URL,
   });
-  const { subject, body } = templates.renderByKey(templateKey, merge, { strict: true });
-  await gmail.sendCompose({ to, subject, body, sentByUser: 'system@onboarding' });
+  const { subject, body, template } = templates.renderByKey(templateKey, merge, { strict: true });
+  await gmail.sendCompose({
+    to, subject, body,
+    sentByUser: 'system@onboarding',
+    candidateId: candidate?.cid || candidate?.id || null,
+    templateKey,
+    templateVersion: template?.version || null,
+  });
 }
 
 async function dispatchInterviewReminders() {

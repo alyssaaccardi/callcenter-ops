@@ -404,7 +404,14 @@ function safeJsonObject(str) {
 
 // ─── Actions ────────────────────────────────────────────────────────────────
 
-function buildRawMime({ to, from, subject, body, inReplyTo, references }) {
+function tagReplyTo(baseAddress, candidateId) {
+  if (!candidateId || !baseAddress) return null;
+  const [local, domain] = String(baseAddress).split('@');
+  if (!domain) return null;
+  return `${local}+c${candidateId}@${domain}`;
+}
+
+function buildRawMime({ to, from, subject, body, inReplyTo, references, replyTo }) {
   const boundary = '----=_Part_' + crypto.randomBytes(8).toString('hex');
   const headers = [
     `From: ${from}`,
@@ -413,7 +420,8 @@ function buildRawMime({ to, from, subject, body, inReplyTo, references }) {
     'MIME-Version: 1.0',
     `Content-Type: multipart/alternative; boundary="${boundary}"`,
   ];
-  if (inReplyTo) headers.push(`In-Reply-To: ${inReplyTo}`);
+  if (replyTo)    headers.push(`Reply-To: ${replyTo}`);
+  if (inReplyTo)  headers.push(`In-Reply-To: ${inReplyTo}`);
   if (references) headers.push(`References: ${references}`);
 
   const plainText = body.replace(/<[^>]+>/g, '').replace(/&nbsp;/g, ' ');
@@ -445,7 +453,7 @@ function buildRawMime({ to, from, subject, body, inReplyTo, references }) {
   return Buffer.from(mime).toString('base64').replace(/\+/g, '-').replace(/\//g, '_').replace(/=+$/, '');
 }
 
-async function sendReply({ threadId, to, subject, body, sentByUser }) {
+async function sendReply({ threadId, to, subject, body, sentByUser, candidateId, templateKey, templateVersion }) {
   const oauth = getAuthorizedClient();
   const gmail = sync.makeGmailClient(oauth);
 
@@ -464,6 +472,14 @@ async function sendReply({ threadId, to, subject, body, sentByUser }) {
     || '';
   const references = [existingRefs, inReplyTo].filter(Boolean).join(' ');
 
+  // Infer candidateId from the thread if not supplied
+  let resolvedCandidateId = candidateId;
+  if (!resolvedCandidateId) {
+    const threadRow = db.prepare('SELECT candidate_id FROM email_threads WHERE thread_id = ?').get(threadId);
+    resolvedCandidateId = threadRow?.candidate_id || null;
+  }
+  const replyTo = tagReplyTo(SHARED_MAILBOX, resolvedCandidateId);
+
   const bodyWithSignature = String(body) + buildSignature(sentByUser);
 
   const raw = buildRawMime({
@@ -473,6 +489,7 @@ async function sendReply({ threadId, to, subject, body, sentByUser }) {
     body: bodyWithSignature,
     inReplyTo,
     references,
+    replyTo,
   });
 
   const { data } = await gmail.users.messages.send({
@@ -485,22 +502,27 @@ async function sendReply({ threadId, to, subject, body, sentByUser }) {
       userId: 'me', id: data.id, format: 'full',
     });
     await sync.processThread(gmail, fullMessage.threadId, SHARED_MAILBOX);
-    if (sentByUser) {
-      db.prepare('UPDATE email_messages SET sent_by_user = ? WHERE message_id = ?')
-        .run(sentByUser, data.id);
-    }
+    db.prepare(`
+      UPDATE email_messages
+      SET sent_by_user = COALESCE(?, sent_by_user),
+          template_key = COALESCE(?, template_key),
+          template_version = COALESCE(?, template_version),
+          reply_to_tag = COALESCE(?, reply_to_tag)
+      WHERE message_id = ?
+    `).run(sentByUser || null, templateKey || null, templateVersion || null, replyTo || null, data.id);
   } catch (error) {
     console.error('[gmail] sendReply: failed to re-sync thread:', error.message);
   }
 
-  return { messageId: data.id, threadId: data.threadId };
+  return { messageId: data.id, threadId: data.threadId, replyTo };
 }
 
-async function sendCompose({ to, subject, body, sentByUser }) {
+async function sendCompose({ to, subject, body, sentByUser, candidateId, templateKey, templateVersion }) {
   const oauth = getAuthorizedClient();
   const gmailClient = sync.makeGmailClient(oauth);
   const bodyWithSig = String(body) + buildSignature(sentByUser);
-  const raw = buildRawMime({ to, from: SHARED_MAILBOX, subject, body: bodyWithSig });
+  const replyTo = tagReplyTo(SHARED_MAILBOX, candidateId);
+  const raw = buildRawMime({ to, from: SHARED_MAILBOX, subject, body: bodyWithSig, replyTo });
   const { data } = await gmailClient.users.messages.send({
     userId: 'me',
     requestBody: { raw },
@@ -510,12 +532,23 @@ async function sendCompose({ to, subject, body, sentByUser }) {
       userId: 'me', id: data.id, format: 'full',
     });
     await sync.processThread(gmailClient, fullMessage.threadId, SHARED_MAILBOX);
-    if (sentByUser) {
-      db.prepare('UPDATE email_messages SET sent_by_user = ? WHERE message_id = ?')
-        .run(sentByUser, data.id);
+    db.prepare(`
+      UPDATE email_messages
+      SET sent_by_user = COALESCE(?, sent_by_user),
+          template_key = COALESCE(?, template_key),
+          template_version = COALESCE(?, template_version),
+          reply_to_tag = COALESCE(?, reply_to_tag)
+      WHERE message_id = ?
+    `).run(sentByUser || null, templateKey || null, templateVersion || null, replyTo || null, data.id);
+    // If the candidate matched via +c{id} tagging, bind the thread to them too
+    if (candidateId && fullMessage.threadId) {
+      db.prepare(`
+        UPDATE email_threads SET candidate_id = COALESCE(candidate_id, ?)
+        WHERE thread_id = ?
+      `).run(candidateId, fullMessage.threadId);
     }
   } catch (_) { /* best-effort */ }
-  return { messageId: data.id, threadId: data.threadId };
+  return { messageId: data.id, threadId: data.threadId, replyTo };
 }
 
 async function archiveThread(threadId) {

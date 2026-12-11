@@ -930,17 +930,27 @@ router.post('/candidates/:id/send-trigger', async (req, res) => {
     return res.status(409).json({ error: `Trigger '${triggerKey}' is set to off.` });
   }
 
+  // Look up the template version at send time for audit
+  const template = trigger ? templates.getTemplate(trigger.template_key) : null;
+
   const user = actor(req);
   try {
     const result = await gmail.sendCompose({
-      to: String(to), subject: String(subject), body: String(body), sentByUser: user,
+      to: String(to), subject: String(subject), body: String(body),
+      sentByUser: user,
+      candidateId,
+      templateKey: trigger?.template_key || null,
+      templateVersion: template?.version || null,
     });
     recordActivity(user, 'trigger_sent', 'candidate', candidateId, {
       name: candidate.name, trigger_key: triggerKey,
-      template_key: trigger?.template_key, messageId: result.messageId,
+      template_key: trigger?.template_key,
+      template_version: template?.version,
+      messageId: result.messageId,
+      reply_to_tag: result.replyTo,
     });
     broadcast({ type: 'refresh' });
-    res.json({ ok: true, messageId: result.messageId });
+    res.json({ ok: true, messageId: result.messageId, replyTo: result.replyTo });
   } catch (error) {
     console.error('[onboarding] trigger send failed:', error.message);
     res.status(502).json({ error: error.message });
@@ -1552,10 +1562,14 @@ router.get('/inbox/threads/:id', (req, res) => {
 
 router.post('/inbox/threads/:id/reply', async (req, res) => {
   const threadId = String(req.params.id);
-  const { to, subject, body } = req.body || {};
+  const { to, subject, body, templateKey } = req.body || {};
   if (!to || !subject || !body) {
     return res.status(400).json({ error: 'to, subject, and body are required' });
   }
+  // Resolve candidate for Reply-To tagging + template version
+  const threadRow = gmail.getThreadFromCache(threadId);
+  const candidateId = threadRow?.candidateId || null;
+  const template = templateKey ? templates.getTemplate(templateKey) : null;
   try {
     const result = await gmail.sendReply({
       threadId,
@@ -1563,12 +1577,26 @@ router.post('/inbox/threads/:id/reply', async (req, res) => {
       subject: String(subject),
       body: String(body),
       sentByUser: actor(req),
+      candidateId,
+      templateKey: templateKey || null,
+      templateVersion: template?.version || null,
     });
     recordActivity(actor(req), 'gmail_reply_sent', 'thread', threadId, {
       to,
       subject,
       messageId: result.messageId,
+      template_key: templateKey || null,
+      template_version: template?.version || null,
+      reply_to_tag: result.replyTo,
     });
+    if (candidateId) {
+      recordActivity(actor(req), 'gmail_reply_sent', 'candidate', candidateId, {
+        subject,
+        messageId: result.messageId,
+        template_key: templateKey || null,
+        template_version: template?.version || null,
+      });
+    }
     broadcast({ type: 'refresh' });
     res.json({ ok: true, ...result });
   } catch (error) {

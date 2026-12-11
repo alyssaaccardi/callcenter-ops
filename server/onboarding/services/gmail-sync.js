@@ -64,7 +64,20 @@ function upsertMessage(parsed) {
 }
 
 function matchCandidateForThread(parsedMessages) {
-  // Try every inbound From, then every To address, until we hit a candidate.
+  // Strongest signal first: look for a +c{id} tag on any To address of any
+  // message in the thread. This is set by our own outbound mail's Reply-To,
+  // so when the candidate replies, their reply's To contains +c{id}.
+  for (const m of parsedMessages) {
+    for (const addr of (m.to || []).concat(m.cc || []).concat(m.bcc || [])) {
+      const match = String(addr.email || '').match(/\+c(\d+)@/i);
+      if (match) {
+        const id = Number(match[1]);
+        const row = db.prepare('SELECT id FROM candidates WHERE id = ? AND merged_into_candidate_id IS NULL').get(id);
+        if (row) return row.id;
+      }
+    }
+  }
+  // Fallback: fuzzy email matching on inbound From, then any To address.
   for (const m of parsedMessages) {
     if (!m.isOutbound && m.fromAddress) {
       const hit = findCandidateByEmail(m.fromAddress);

@@ -200,6 +200,9 @@ ensureColumn('email_messages', 'headers_json', "TEXT NOT NULL DEFAULT '{}'");
 ensureColumn('email_messages', 'in_reply_to', 'TEXT');
 ensureColumn('email_messages', 'message_header_id', 'TEXT');
 ensureColumn('email_messages', 'attachments_json', "TEXT NOT NULL DEFAULT '[]'");
+ensureColumn('email_messages', 'template_key', 'TEXT');
+ensureColumn('email_messages', 'template_version', 'INTEGER');
+ensureColumn('email_messages', 'reply_to_tag', 'TEXT');
 
 // Rejection reason captured when a candidate moves to Rejected
 ensureColumn('candidates', 'rejection_reason', 'TEXT');
