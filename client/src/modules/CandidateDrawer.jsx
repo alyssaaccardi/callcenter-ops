@@ -1,9 +1,10 @@
 import { useCallback, useEffect, useMemo, useState } from 'react';
 import {
   X, Edit2, Save, Trash2, Merge, FileText, Calendar, Video, Mail,
-  Clock, User as UserIcon, AlertTriangle, CheckCircle2, Users,
+  Clock, User as UserIcon, AlertTriangle, CheckCircle2, Users, Phone,
 } from 'lucide-react';
 import api from '../api';
+import LogCallModal from './LogCallModal';
 
 const STAGE_COLORS = {
   'New':                'var(--surface-sunken)',
@@ -54,16 +55,20 @@ export default function CandidateDrawer({
   const [editMode, setEditMode] = useState(false);
   const [form, setForm] = useState({ name: '', email: '', phone: '', trackId: '', positionId: '' });
   const [saving, setSaving] = useState(false);
+  const [callAttempts, setCallAttempts] = useState([]);
+  const [logCallOpen, setLogCallOpen] = useState(false);
 
   const load = useCallback(async () => {
     if (!candidateId) return;
     setLoading(true);
     try {
-      const [detail, board] = await Promise.all([
+      const [detail, board, calls] = await Promise.all([
         api.get(`/api/onboarding/candidates/${candidateId}`),
         api.get('/api/onboarding'),
+        api.get(`/api/onboarding/candidates/${candidateId}/call-attempts`),
       ]);
       setData(detail.data);
+      setCallAttempts(calls.data.attempts || []);
       setBoardMeta({ tracks: board.data.tracks || [], positions: board.data.positions || [] });
       setForm({
         name: detail.data.candidate.name || '',
@@ -235,6 +240,24 @@ export default function CandidateDrawer({
               </section>
             )}
 
+            <section className="cdrawer-section">
+              <h3>Call attempts ({callAttempts.length})</h3>
+              <button type="button" className="cdrawer-add-call" onClick={() => setLogCallOpen(true)}>
+                <Phone size={12} /> Log a call
+              </button>
+              {callAttempts.length > 0 && (
+                <ul className="cdrawer-calls">
+                  {callAttempts.map(ca => (
+                    <li key={ca.id}>
+                      <div><strong>{ca.outcome}</strong> · <span className="cdrawer-muted">{ca.user}</span></div>
+                      <div className="cdrawer-muted">{fmtDateTime(ca.created_at)}</div>
+                      {ca.notes && <div className="cdrawer-call-notes">{ca.notes}</div>}
+                    </li>
+                  ))}
+                </ul>
+              )}
+            </section>
+
             {threads.length > 0 && (
               <section className="cdrawer-section">
                 <h3>Email threads ({threads.length})</h3>
@@ -290,6 +313,14 @@ export default function CandidateDrawer({
           </div>
         )}
       </aside>
+
+      {logCallOpen && candidate && (
+        <LogCallModal
+          candidate={candidate}
+          onClose={() => setLogCallOpen(false)}
+          onDone={() => { setLogCallOpen(false); void load(); }}
+        />
+      )}
     </div>
   );
 }

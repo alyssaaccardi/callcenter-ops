@@ -1,5 +1,5 @@
 import { useCallback, useEffect, useMemo, useState } from 'react';
-import { Plus, Users, Activity, GripVertical, X, Calendar, CalendarDays, Inbox, Video, RotateCcw, Trash2, AlertTriangle, FileText } from 'lucide-react';
+import { Plus, Users, Activity, GripVertical, X, Calendar, CalendarDays, Inbox, Video, RotateCcw, Trash2, AlertTriangle, FileText, Phone, Mail as MailIcon } from 'lucide-react';
 import api from '../api';
 import InterviewModal from './InterviewModal';
 import OnboardingCalendar from './OnboardingCalendar';
@@ -8,6 +8,7 @@ import CandidateDrawer from './CandidateDrawer';
 import OutcomeModal from './OutcomeModal';
 import RejectionModal from './RejectionModal';
 import MergeCandidateModal from './MergeCandidateModal';
+import LogCallModal from './LogCallModal';
 import './OnboardingBoard.css';
 
 const EMPTY_FORM = { name: '', email: '', phone: '', trackId: '', positionId: '' };
@@ -47,7 +48,9 @@ export default function OnboardingBoard() {
   const [rejectionTarget, setRejectionTarget] = useState(null);
   const [mergeTarget, setMergeTarget] = useState(null);
   const [drawerCandidateId, setDrawerCandidateId] = useState(null);
+  const [logCallTarget, setLogCallTarget] = useState(null);
   const [view, setView] = useState('board');
+  const [boardFilter, setBoardFilter] = useState('all');
   // { candidate, interview?: existing when rescheduling }
 
   const loadBoard = useCallback(async () => {
@@ -77,11 +80,27 @@ export default function OnboardingBoard() {
     () => board.positions.filter(position => String(position.track_id) === String(form.trackId)),
     [board.positions, form.trackId],
   );
+  const filteredCandidates = useMemo(() => {
+    if (boardFilter === 'awaiting_reply') return board.candidates.filter(c => c.needs_reply_count > 0);
+    if (boardFilter === 'has_unread') return board.candidates.filter(c => c.unread_count > 0);
+    return board.candidates;
+  }, [board.candidates, boardFilter]);
+
   const countByStage = useMemo(() => {
     const counts = Object.fromEntries(board.stages.map(stage => [stage, 0]));
-    for (const candidate of board.candidates) counts[candidate.stage] = (counts[candidate.stage] || 0) + 1;
+    for (const candidate of filteredCandidates) counts[candidate.stage] = (counts[candidate.stage] || 0) + 1;
     return counts;
-  }, [board.candidates, board.stages]);
+  }, [filteredCandidates, board.stages]);
+
+  function formatRelative(sql) {
+    if (!sql) return '';
+    const d = new Date(`${String(sql).replace(' ', 'T')}Z`);
+    const diff = Date.now() - d.getTime();
+    const h = Math.floor(diff / 3_600_000);
+    if (h < 1) return `${Math.max(1, Math.floor(diff / 60_000))}m ago`;
+    if (h < 24) return `${h}h ago`;
+    return `${Math.floor(h / 24)}d ago`;
+  }
 
   function updateForm(field, value) {
     setForm(current => ({
@@ -207,6 +226,19 @@ export default function OnboardingBoard() {
 
       {error && <div className="onboarding-error" role="alert">{error}</div>}
 
+      {view === 'board' && (
+        <div className="onboarding-filter-row">
+          <span className="ib-muted" style={{ fontSize: 11, fontWeight: 600, letterSpacing: '.05em', textTransform: 'uppercase' }}>Filter</span>
+          <button type="button" className={`onboarding-filter-chip${boardFilter === 'all' ? ' is-active' : ''}`} onClick={() => setBoardFilter('all')}>All ({board.candidates.length})</button>
+          <button type="button" className={`onboarding-filter-chip${boardFilter === 'awaiting_reply' ? ' is-active' : ''}`} onClick={() => setBoardFilter('awaiting_reply')}>
+            <MailIcon size={11} /> Awaiting reply ({board.candidates.filter(c => c.needs_reply_count > 0).length})
+          </button>
+          <button type="button" className={`onboarding-filter-chip${boardFilter === 'has_unread' ? ' is-active' : ''}`} onClick={() => setBoardFilter('has_unread')}>
+            Has unread ({board.candidates.filter(c => c.unread_count > 0).length})
+          </button>
+        </div>
+      )}
+
       {view === 'calendar' ? (
         <OnboardingCalendar />
       ) : view === 'inbox' ? (
@@ -227,7 +259,7 @@ export default function OnboardingBoard() {
                   <h2>{stage}</h2><span>{countByStage[stage] || 0}</span>
                 </header>
                 <div className="onboarding-cards">
-                  {board.candidates.filter(candidate => candidate.stage === stage).map(candidate => (
+                  {filteredCandidates.filter(candidate => candidate.stage === stage).map(candidate => (
                     <article
                       className={`onboarding-candidate${draggedId === candidate.id ? ' is-dragged' : ''}`}
                       key={candidate.id}
@@ -262,7 +294,30 @@ export default function OnboardingBoard() {
                             <FileText size={10} /> Resume
                           </a>
                         )}
+                        {candidate.needs_reply_count > 0 && (
+                          <span className="onboarding-badge is-warn" title="Awaiting reply"><MailIcon size={9} /> Reply</span>
+                        )}
+                        {candidate.unread_count > 0 && (
+                          <span className="onboarding-badge is-info" title={`${candidate.unread_count} unread`}>{candidate.unread_count}</span>
+                        )}
                       </div>
+
+                      {stage === 'Call for Interview' && (
+                        <div className="onboarding-calls">
+                          <button
+                            type="button"
+                            className="onboarding-log-call-btn"
+                            onClick={e => { e.stopPropagation(); setLogCallTarget(candidate); }}
+                          >
+                            <Phone size={11} /> Log call
+                          </button>
+                          {candidate.call_attempt_count > 0 && (
+                            <span className="onboarding-calls-meta">
+                              {candidate.call_attempt_count} attempt{candidate.call_attempt_count === 1 ? '' : 's'} · last {formatRelative(candidate.last_call_attempt)}
+                            </span>
+                          )}
+                        </div>
+                      )}
 
                       {stage === INTERVIEW_STAGE && candidate.interview && (
                         <div className="onboarding-interview">
@@ -402,6 +457,14 @@ export default function OnboardingBoard() {
           source={mergeTarget}
           onClose={() => setMergeTarget(null)}
           onDone={() => { setMergeTarget(null); setDrawerCandidateId(null); void loadBoard(); }}
+        />
+      )}
+
+      {logCallTarget && (
+        <LogCallModal
+          candidate={logCallTarget}
+          onClose={() => setLogCallTarget(null)}
+          onDone={() => { setLogCallTarget(null); void loadBoard(); }}
         />
       )}
 

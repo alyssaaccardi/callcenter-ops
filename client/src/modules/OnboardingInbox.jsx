@@ -1,7 +1,7 @@
 import { useCallback, useEffect, useMemo, useRef, useState } from 'react';
 import {
   Inbox, Mail, AlertTriangle, CheckCircle2, RefreshCw, Link2, Unlink, Settings,
-  Archive, Send, MailOpen, MailMinus, X, UserPlus, User as UserIcon, Paperclip,
+  Archive, Send, MailOpen, MailMinus, X, UserPlus, User as UserIcon, Paperclip, CheckSquare,
 } from 'lucide-react';
 import api from '../api';
 import { useAuth } from '../context/AuthContext';
@@ -201,6 +201,20 @@ export default function OnboardingInbox() {
     }
   }
 
+  async function onMarkHandled() {
+    if (!thread) return;
+    setBusy(true);
+    try {
+      await api.post(`/api/onboarding/inbox/threads/${encodeURIComponent(thread.id)}/mark-handled`);
+      await loadThread(thread.id);
+      await loadThreads();
+    } catch (requestError) {
+      setError(requestError.response?.data?.error || 'Mark handled failed.');
+    } finally {
+      setBusy(false);
+    }
+  }
+
   async function onArchive() {
     if (!thread) return;
     setBusy(true);
@@ -308,6 +322,19 @@ export default function OnboardingInbox() {
           {bannerResult.ok ? <CheckCircle2 size={14} /> : <AlertTriangle size={14} />}
           <span>{bannerResult.ok ? 'Shared mailbox connected.' : `Could not connect: ${bannerResult.reason || 'unknown error'}`}</span>
           <button type="button" onClick={() => setBannerResult(null)}><X size={14} /></button>
+        </div>
+      )}
+
+      {status?.connected && status?.healthy === false && (
+        <div className="ib-health-banner" role="alert">
+          <AlertTriangle size={14} />
+          <div>
+            <strong>Mailbox sync paused — authentication failed</strong>
+            <div>{status.lastSyncError || 'Shared mailbox token may be revoked.'} Sync is paused until you reconnect.</div>
+          </div>
+          {isSuperAdmin && (
+            <button type="button" onClick={onConnect}><Link2 size={13} /> Reconnect</button>
+          )}
         </div>
       )}
 
@@ -429,6 +456,11 @@ export default function OnboardingInbox() {
                       <UserPlus size={14} /> New candidate
                     </button>
                   )}
+                  {thread?.needsReply && (
+                    <button type="button" onClick={onMarkHandled} disabled={busy} title="Mark this thread handled (no reply needed)">
+                      <CheckSquare size={14} /> Mark handled
+                    </button>
+                  )}
                   <button
                     type="button"
                     className="ib-primary-btn"
@@ -459,7 +491,11 @@ export default function OnboardingInbox() {
                           {formatAbsolute(message.sentAt)}
                         </div>
                       </div>
-                      {message.isOutbound && <span className="ib-chip is-outbound">Sent</span>}
+                      {message.isOutbound && (
+                        <span className="ib-chip is-outbound">
+                          {message.sentByUser ? `Sent by ${String(message.sentByUser).split('@')[0]}` : 'Sent'}
+                        </span>
+                      )}
                     </header>
 
                     {message.bodyHtml ? (

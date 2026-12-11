@@ -8,6 +8,7 @@ const google = require('./services/google');
 const gmail = require('./services/gmail');
 const emailParser = require('./services/email-parser');
 const resumeStorage = require('./services/resume-storage');
+const reminders = require('./services/reminders');
 
 const router = express.Router();
 const STAGES = [
@@ -43,6 +44,8 @@ templates.seedDefaults();
 gmail.startSyncLoop({
   onChange: () => broadcast({ type: 'refresh' }),
 });
+// Reminder dispatcher — interview 24h/1h, training 24h, application nudge.
+reminders.start();
 
 function actor(req) {
   return req.user?.email || req.user?.name || 'Unknown user';
@@ -142,6 +145,34 @@ function getBoard() {
   const interviewsByCandidate = Object.create(null);
   for (const iv of interviewRows) interviewsByCandidate[iv.candidate_id] = iv;
   for (const c of candidates) c.interview = interviewsByCandidate[c.id] || null;
+
+  // Call attempts + needs_reply roll-ups
+  const callAttemptStats = db.prepare(`
+    SELECT candidate_id, COUNT(*) AS attempts, MAX(created_at) AS last_attempt
+    FROM call_attempts
+    GROUP BY candidate_id
+  `).all();
+  const callStatsByCandidate = Object.create(null);
+  for (const row of callAttemptStats) callStatsByCandidate[row.candidate_id] = row;
+
+  const threadBadges = db.prepare(`
+    SELECT candidate_id, SUM(unread) AS unread_count,
+           SUM(CASE WHEN needs_reply = 1 THEN 1 ELSE 0 END) AS needs_reply_count
+    FROM email_threads
+    WHERE candidate_id IS NOT NULL
+    GROUP BY candidate_id
+  `).all();
+  const badgesByCandidate = Object.create(null);
+  for (const row of threadBadges) badgesByCandidate[row.candidate_id] = row;
+
+  for (const c of candidates) {
+    const stats = callStatsByCandidate[c.id];
+    c.call_attempt_count = stats?.attempts || 0;
+    c.last_call_attempt  = stats?.last_attempt || null;
+    const badges = badgesByCandidate[c.id];
+    c.unread_count = badges?.unread_count || 0;
+    c.needs_reply_count = badges?.needs_reply_count || 0;
+  }
 
   const tracks = db.prepare('SELECT id, key, name FROM tracks WHERE active = 1 ORDER BY name').all();
   const positions = db.prepare(`
@@ -1029,7 +1060,13 @@ router.post('/inbox/threads/:id/reply', async (req, res) => {
     return res.status(400).json({ error: 'to, subject, and body are required' });
   }
   try {
-    const result = await gmail.sendReply({ threadId, to: String(to), subject: String(subject), body: String(body) });
+    const result = await gmail.sendReply({
+      threadId,
+      to: String(to),
+      subject: String(subject),
+      body: String(body),
+      sentByUser: actor(req),
+    });
     recordActivity(actor(req), 'gmail_reply_sent', 'thread', threadId, {
       to,
       subject,
@@ -1300,6 +1337,70 @@ router.get('/candidates/:id/resume', async (req, res) => {
     console.error('[onboarding] resume download failed:', error.message);
     res.status(500).json({ error: 'Could not fetch resume.' });
   }
+});
+
+router.post('/inbox/threads/:id/mark-handled', (req, res) => {
+  const threadId = String(req.params.id);
+  try {
+    const result = db.prepare(`
+      UPDATE email_threads SET needs_reply_override = 0, needs_reply = 0 WHERE thread_id = ?
+    `).run(threadId);
+    if (!result.changes) return res.status(404).json({ error: 'Thread not found' });
+    recordActivity(actor(req), 'thread_marked_handled', 'thread', threadId, {});
+    broadcast({ type: 'refresh' });
+    res.json({ ok: true });
+  } catch (error) {
+    console.error('[onboarding] mark-handled failed:', error.message);
+    res.status(500).json({ error: 'Could not mark handled.' });
+  }
+});
+
+router.post('/candidates/:id/call-attempts', (req, res) => {
+  const candidateId = Number(req.params.id);
+  if (!Number.isInteger(candidateId)) return res.status(400).json({ error: 'Invalid candidate id' });
+  const candidate = db.prepare('SELECT id, name FROM candidates WHERE id = ?').get(candidateId);
+  if (!candidate) return res.status(404).json({ error: 'Candidate not found' });
+
+  const { outcome, notes } = req.body || {};
+  const validOutcomes = ['No answer', 'Left voicemail', 'Wrong number', 'Spoke - scheduling', 'Spoke - not interested'];
+  if (!validOutcomes.includes(outcome)) {
+    return res.status(400).json({ error: 'Invalid outcome', outcomes: validOutcomes });
+  }
+  try {
+    const result = db.prepare(`
+      INSERT INTO call_attempts (candidate_id, user, outcome, notes)
+      VALUES (?, ?, ?, ?)
+    `).run(candidateId, actor(req), outcome, String(notes || '').trim() || null);
+    recordActivity(actor(req), 'call_attempt_logged', 'candidate', candidateId, {
+      name: candidate.name,
+      outcome,
+    });
+    broadcast({ type: 'refresh' });
+    res.status(201).json({ id: result.lastInsertRowid, outcome });
+  } catch (error) {
+    console.error('[onboarding] call-attempt failed:', error.message);
+    res.status(500).json({ error: 'Could not log call attempt.' });
+  }
+});
+
+router.get('/candidates/:id/call-attempts', (req, res) => {
+  const candidateId = Number(req.params.id);
+  if (!Number.isInteger(candidateId)) return res.status(400).json({ error: 'Invalid candidate id' });
+  const rows = db.prepare(`
+    SELECT id, user, outcome, notes, created_at
+    FROM call_attempts
+    WHERE candidate_id = ?
+    ORDER BY id DESC
+    LIMIT 20
+  `).all(candidateId);
+  res.json({ attempts: rows });
+});
+
+router.get('/call-outcomes', (req, res) => {
+  res.json({
+    outcomes: ['No answer', 'Left voicemail', 'Wrong number', 'Spoke - scheduling', 'Spoke - not interested'],
+    failedOutcomes: ['No answer', 'Left voicemail', 'Wrong number', 'Spoke - not interested'],
+  });
 });
 
 router.post('/inbox/threads/:id/unread', async (req, res) => {

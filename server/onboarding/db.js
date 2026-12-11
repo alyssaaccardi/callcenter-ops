@@ -210,6 +210,33 @@ ensureColumn('candidates', 'merged_into_candidate_id', 'INTEGER');
 ensureColumn('interviews', 'outcome', 'TEXT');
 ensureColumn('interviews', 'outcome_notes', 'TEXT');
 ensureColumn('interviews', 'outcome_at', 'TEXT');
+ensureColumn('interviews', 'reminder_24h_sent_at', 'TEXT');
+ensureColumn('interviews', 'reminder_1h_sent_at', 'TEXT');
+ensureColumn('interviews', 'application_nudge_sent_at', 'TEXT');
+
+ensureColumn('training_sessions', 'reminder_24h_sent_at', 'TEXT');
+
+ensureColumn('email_messages', 'sent_by_user', 'TEXT');
+
+// Needs-reply override: if someone clicks "Mark handled" we set this to 0
+// and incremental sync won't recompute until a new inbound arrives.
+ensureColumn('email_threads', 'needs_reply_override', 'INTEGER');
+
+// Gmail connection health. When invalid_grant or 401 shows up we flip to 0
+// and the sync loop pauses until the user reconnects.
+ensureColumn('gmail_connection', 'healthy', 'INTEGER NOT NULL DEFAULT 1');
+
+db.exec(`
+CREATE TABLE IF NOT EXISTS call_attempts (
+  id INTEGER PRIMARY KEY AUTOINCREMENT,
+  candidate_id INTEGER NOT NULL REFERENCES candidates(id) ON DELETE CASCADE,
+  user TEXT NOT NULL,
+  outcome TEXT NOT NULL,
+  notes TEXT,
+  created_at TEXT NOT NULL DEFAULT (datetime('now'))
+);
+CREATE INDEX IF NOT EXISTS idx_call_attempts_candidate ON call_attempts(candidate_id, created_at);
+`);
 
 db.exec('CREATE INDEX IF NOT EXISTS idx_email_threads_candidate ON email_threads(candidate_id, last_message_at)');
 db.exec('CREATE INDEX IF NOT EXISTS idx_email_threads_unread ON email_threads(unread, last_message_at)');

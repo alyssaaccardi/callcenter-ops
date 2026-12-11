@@ -1,11 +1,33 @@
 // Gmail service — OAuth flow, sync wrappers, actions, and cache reads.
 
 const crypto = require('crypto');
+const fs = require('fs');
+const path = require('path');
 const { google } = require('googleapis');
 const { db } = require('../db');
 const tokenCrypto = require('./crypto');
 const sync = require('./gmail-sync');
 const { parseMessage } = require('./gmail-parse');
+
+const USERS_FILE = path.join(__dirname, '..', '..', '..', 'users.json');
+
+function loadUsersFile() {
+  try { return JSON.parse(fs.readFileSync(USERS_FILE, 'utf8')); } catch (_) { return {}; }
+}
+
+function getUserByEmail(email) {
+  if (!email) return null;
+  const users = loadUsersFile();
+  return users[email] || users[String(email).toLowerCase()] || null;
+}
+
+function buildSignature(userEmail) {
+  const user = getUserByEmail(userEmail);
+  const name = user?.signature || user?.name || userEmail || 'Recruiting';
+  // If the user set a custom signature, use it verbatim. Else build the default.
+  if (user?.signature) return `\n\n--\n${user.signature}`;
+  return `\n\n--\n${name} | Answering Legal Recruiting`;
+}
 
 const SCOPES = [
   'https://www.googleapis.com/auth/gmail.modify',
@@ -81,8 +103,8 @@ async function handleCallback(code, actorEmail) {
   db.prepare(`
     INSERT OR REPLACE INTO gmail_connection
       (id, email, refresh_token_cipher, refresh_token_iv, refresh_token_tag,
-       last_history_id, last_sync_at, last_sync_error, connected_by, connected_at)
-    VALUES (1, ?, ?, ?, ?, NULL, NULL, NULL, ?, datetime('now'))
+       last_history_id, last_sync_at, last_sync_error, connected_by, connected_at, healthy)
+    VALUES (1, ?, ?, ?, ?, NULL, NULL, NULL, ?, datetime('now'), 1)
   `).run(connectedEmail, enc.cipher, enc.iv, enc.tag, actorEmail || 'unknown');
 
   return { email: connectedEmail };
@@ -98,6 +120,7 @@ function getConnectionStatus() {
   if (!row) {
     return {
       connected: false,
+      healthy: null,
       email: null,
       lastHistoryId: null,
       lastSyncAt: null,
@@ -113,6 +136,7 @@ function getConnectionStatus() {
   }
   return {
     connected: true,
+    healthy: row.healthy !== 0,
     email: row.email,
     lastHistoryId: row.last_history_id,
     lastSyncAt: row.last_sync_at,
@@ -125,6 +149,25 @@ function getConnectionStatus() {
     ready: gaps.length === 0,
     syncInFlight,
   };
+}
+
+function isAuthFailure(error) {
+  const msg = String(error?.message || '').toLowerCase();
+  const code = error?.code || error?.response?.status;
+  if (code === 401) return true;
+  if (msg.includes('invalid_grant')) return true;
+  if (msg.includes('invalid_token')) return true;
+  if (msg.includes('token has been expired or revoked')) return true;
+  return false;
+}
+
+function markUnhealthy(reason) {
+  try {
+    db.prepare(`
+      UPDATE gmail_connection SET healthy = 0, last_sync_error = ?, last_sync_at = datetime('now')
+      WHERE id = 1
+    `).run(String(reason).slice(0, 500));
+  } catch (_) { /* ignore */ }
 }
 
 function disconnect() {
@@ -204,6 +247,7 @@ async function doSyncTick() {
   if (syncInFlight) return;
   const row = getConnectionRow();
   if (!row) return;
+  if (row.healthy === 0) return; // paused until reconnect
   if (configurationGaps().length) return;
   syncInFlight = true;
   try {
@@ -214,7 +258,12 @@ async function doSyncTick() {
   } catch (error) {
     const msg = error.message || String(error);
     console.error('[gmail] sync tick failed:', msg);
-    setSyncMetadata({ errorMessage: msg });
+    if (isAuthFailure(error)) {
+      markUnhealthy(`Authentication failure: ${msg}`);
+      if (onChangeCallback) onChangeCallback({ unhealthy: true, reason: msg });
+    } else {
+      setSyncMetadata({ errorMessage: msg });
+    }
   } finally {
     syncInFlight = false;
   }
@@ -305,6 +354,7 @@ function getThreadFromCache(threadId) {
       bodyHtml: m.body_html,
       sentAt: m.sent_at,
       isOutbound: Boolean(m.is_outbound),
+      sentByUser: m.sent_by_user,
       labelIds: safeJsonArray(m.label_ids_json),
       inReplyTo: m.in_reply_to,
       messageHeaderId: m.message_header_id,
@@ -381,7 +431,7 @@ function buildRawMime({ to, from, subject, body, inReplyTo, references }) {
   return Buffer.from(mime).toString('base64').replace(/\+/g, '-').replace(/\//g, '_').replace(/=+$/, '');
 }
 
-async function sendReply({ threadId, to, subject, body }) {
+async function sendReply({ threadId, to, subject, body, sentByUser }) {
   const oauth = getAuthorizedClient();
   const gmail = sync.makeGmailClient(oauth);
 
@@ -400,11 +450,13 @@ async function sendReply({ threadId, to, subject, body }) {
     || '';
   const references = [existingRefs, inReplyTo].filter(Boolean).join(' ');
 
+  const bodyWithSignature = String(body) + buildSignature(sentByUser);
+
   const raw = buildRawMime({
     to,
     from: SHARED_MAILBOX,
     subject,
-    body,
+    body: bodyWithSignature,
     inReplyTo,
     references,
   });
@@ -414,16 +466,41 @@ async function sendReply({ threadId, to, subject, body }) {
     requestBody: { raw, threadId },
   });
 
-  // Fetch the sent message back and upsert locally so it appears in the thread immediately
   try {
     const { data: fullMessage } = await gmail.users.messages.get({
       userId: 'me', id: data.id, format: 'full',
     });
     await sync.processThread(gmail, fullMessage.threadId, SHARED_MAILBOX);
+    if (sentByUser) {
+      db.prepare('UPDATE email_messages SET sent_by_user = ? WHERE message_id = ?')
+        .run(sentByUser, data.id);
+    }
   } catch (error) {
     console.error('[gmail] sendReply: failed to re-sync thread:', error.message);
   }
 
+  return { messageId: data.id, threadId: data.threadId };
+}
+
+async function sendCompose({ to, subject, body, sentByUser }) {
+  const oauth = getAuthorizedClient();
+  const gmailClient = sync.makeGmailClient(oauth);
+  const bodyWithSig = String(body) + buildSignature(sentByUser);
+  const raw = buildRawMime({ to, from: SHARED_MAILBOX, subject, body: bodyWithSig });
+  const { data } = await gmailClient.users.messages.send({
+    userId: 'me',
+    requestBody: { raw },
+  });
+  try {
+    const { data: fullMessage } = await gmailClient.users.messages.get({
+      userId: 'me', id: data.id, format: 'full',
+    });
+    await sync.processThread(gmailClient, fullMessage.threadId, SHARED_MAILBOX);
+    if (sentByUser) {
+      db.prepare('UPDATE email_messages SET sent_by_user = ? WHERE message_id = ?')
+        .run(sentByUser, data.id);
+    }
+  } catch (_) { /* best-effort */ }
   return { messageId: data.id, threadId: data.threadId };
 }
 
@@ -477,6 +554,7 @@ module.exports = {
   getThreadFromCache,
   getAttachment,
   sendReply,
+  sendCompose,
   archiveThread,
   markRead,
   markUnread,
