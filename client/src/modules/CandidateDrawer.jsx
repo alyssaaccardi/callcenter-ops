@@ -59,18 +59,21 @@ export default function CandidateDrawer({
   const [saving, setSaving] = useState(false);
   const [callAttempts, setCallAttempts] = useState([]);
   const [logCallOpen, setLogCallOpen] = useState(false);
+  const [application, setApplication] = useState(null);
 
   const load = useCallback(async () => {
     if (!candidateId) return;
     setLoading(true);
     try {
-      const [detail, board, calls] = await Promise.all([
+      const [detail, board, calls, app] = await Promise.all([
         api.get(`/api/onboarding/candidates/${candidateId}`),
         api.get('/api/onboarding'),
         api.get(`/api/onboarding/candidates/${candidateId}/call-attempts`),
+        api.get(`/api/onboarding/candidates/${candidateId}/application`).catch(() => ({ data: { submitted: false } })),
       ]);
       setData(detail.data);
       setCallAttempts(calls.data.attempts || []);
+      setApplication(app.data);
       setBoardMeta({ tracks: board.data.tracks || [], positions: board.data.positions || [] });
       setForm({
         name: detail.data.candidate.name || '',
@@ -265,6 +268,62 @@ export default function CandidateDrawer({
                     <button type="button" className="primary" onClick={() => onRecordOutcome?.(candidate, interview)}>Record outcome</button>
                   </div>
                 </div>
+              </section>
+            )}
+
+            {application?.submitted && (
+              <section className="cdrawer-section">
+                <h3>Application</h3>
+                <div className="cdrawer-app-meta">
+                  <span className="cdrawer-chip is-match">✓ Submitted {application.submission?.submitted_at?.slice(0, 10)}</span>
+                  {application.submission?.knockout_flags?.length > 0 && (
+                    <span className="cdrawer-chip" style={{ background: '#fee2e2', color: '#991b1b' }}>
+                      ⚠ {application.submission.knockout_flags.length} knockout flag(s)
+                    </span>
+                  )}
+                  <button type="button" onClick={() => window.print()} style={{ marginLeft: 'auto', padding: '4px 10px', border: '1px solid var(--border)', borderRadius: 'var(--r-sm)', background: 'var(--surface)', fontSize: 11, cursor: 'pointer' }}>
+                    Print
+                  </button>
+                </div>
+                {application.form?.schema?.sections?.map(sec => {
+                  const answers = application.submission.answers?.[sec.key];
+                  if (!answers) return null;
+                  return (
+                    <div key={sec.key} className="cdrawer-app-section">
+                      <h4>{sec.title}</h4>
+                      {sec.repeatable ? (
+                        <ol>
+                          {(Array.isArray(answers) ? answers : []).map((entry, i) => (
+                            <li key={i}>
+                              {sec.fields.map(f => entry[f.key] ? (
+                                <div key={f.key}><strong>{f.label}:</strong> {String(entry[f.key])}</div>
+                              ) : null)}
+                            </li>
+                          ))}
+                        </ol>
+                      ) : (
+                        <dl className="cdrawer-dl">
+                          {sec.fields.map(f => {
+                            const v = answers[f.key];
+                            if (v == null || v === '' || (Array.isArray(v) && !v.length)) return null;
+                            return (
+                              <>
+                                <dt key={`dt-${f.key}`}>{f.label}</dt>
+                                <dd key={`dd-${f.key}`}>{Array.isArray(v) ? v.join(', ') : String(v)}</dd>
+                              </>
+                            );
+                          })}
+                        </dl>
+                      )}
+                    </div>
+                  );
+                })}
+                {application.submission?.signature && (
+                  <div className="cdrawer-muted" style={{ fontSize: 11, marginTop: 8 }}>
+                    Signed by <strong>{application.submission.signature}</strong> · form v{application.submission.form_version}
+                    {application.submission.ip_address && <> · IP {application.submission.ip_address}</>}
+                  </div>
+                )}
               </section>
             )}
 

@@ -1,0 +1,279 @@
+/* Public candidate application — stands alone from the dashboard theme.
+   Intentionally no design-token dependency so this page keeps looking right
+   even if the main app's palette changes. Mobile-first; scales up. */
+
+:root {
+  --pa-brand:      #1a56db;
+  --pa-brand-dark: #1e40af;
+  --pa-text:       #111827;
+  --pa-muted:      #6b7280;
+  --pa-border:     #e5e7eb;
+  --pa-bg:         #f3f4f6;
+  --pa-card:       #ffffff;
+  --pa-ok:         #0a5d2a;
+  --pa-err:        #b91c1c;
+}
+
+.pa-wrap {
+  min-height: 100vh;
+  background: var(--pa-bg);
+  color: var(--pa-text);
+  font-family: -apple-system, BlinkMacSystemFont, 'Segoe UI', system-ui, sans-serif;
+  font-size: 15px;
+  line-height: 1.55;
+}
+
+.pa-topbar {
+  padding: 18px 20px;
+  background: var(--pa-brand);
+  color: white;
+  text-align: center;
+}
+.pa-brand {
+  font: 700 14px/1 var(--font-sans, sans-serif);
+  letter-spacing: .3em;
+}
+
+.pa-progress {
+  height: 4px;
+  background: var(--pa-border);
+}
+.pa-progress-fill {
+  height: 100%;
+  background: var(--pa-brand);
+  transition: width .25s ease;
+}
+
+.pa-card {
+  max-width: 680px;
+  margin: 20px auto;
+  padding: 24px 22px;
+  background: var(--pa-card);
+  border: 1px solid var(--pa-border);
+  border-radius: 12px;
+  box-shadow: 0 1px 3px rgba(0, 0, 0, .04);
+}
+
+.pa-progress-label {
+  font: 600 11px var(--font-mono, monospace);
+  color: var(--pa-muted);
+  text-transform: uppercase;
+  letter-spacing: .08em;
+  margin-bottom: 4px;
+}
+.pa-saved { margin-left: 8px; color: var(--pa-ok); text-transform: none; font-weight: 500; }
+
+.pa-section-title {
+  margin: 0 0 6px;
+  font: 700 22px/1.25 inherit;
+  color: var(--pa-text);
+}
+.pa-section-desc {
+  margin: 0 0 20px;
+  color: var(--pa-muted);
+  font-size: 14px;
+}
+
+.pa-errors {
+  margin: 0 0 18px;
+  padding: 10px 14px 10px 30px;
+  background: #fef2f2;
+  border: 1px solid #fee2e2;
+  color: var(--pa-err);
+  border-radius: 8px;
+  font-size: 13px;
+  list-style: disc;
+}
+.pa-errors li { margin: 2px 0; }
+
+.pa-fields { display: flex; flex-direction: column; gap: 16px; }
+
+.pa-field {
+  display: flex;
+  flex-direction: column;
+  gap: 5px;
+}
+.pa-label {
+  font-weight: 600;
+  font-size: 14px;
+  color: var(--pa-text);
+}
+.pa-label em { color: var(--pa-err); font-style: normal; margin-left: 2px; }
+.pa-field-desc { font-size: 12.5px; color: var(--pa-muted); margin: -2px 0 4px; }
+
+.pa-field input[type="text"],
+.pa-field input[type="email"],
+.pa-field input[type="tel"],
+.pa-field input[type="date"],
+.pa-field input[type="number"],
+.pa-field select,
+.pa-field textarea,
+.pa-repeatable input[type="text"],
+.pa-repeatable input[type="email"],
+.pa-repeatable input[type="tel"],
+.pa-repeatable input[type="date"],
+.pa-repeatable textarea {
+  width: 100%;
+  padding: 10px 12px;
+  border: 1px solid var(--pa-border);
+  border-radius: 8px;
+  background: white;
+  color: var(--pa-text);
+  font: inherit;
+  font-size: 15px;
+  box-sizing: border-box;
+}
+.pa-field textarea, .pa-repeatable textarea { resize: vertical; min-height: 80px; }
+.pa-field input:focus, .pa-field select:focus, .pa-field textarea:focus,
+.pa-repeatable input:focus, .pa-repeatable textarea:focus {
+  outline: 2px solid var(--pa-brand);
+  outline-offset: -1px;
+}
+
+.pa-checks {
+  display: flex; flex-wrap: wrap; gap: 8px;
+}
+.pa-check {
+  display: inline-flex; align-items: center; gap: 6px;
+  padding: 8px 12px;
+  border: 1px solid var(--pa-border);
+  border-radius: 20px;
+  background: white;
+  font-size: 13.5px;
+  cursor: pointer;
+}
+.pa-check input { margin: 0; }
+
+.pa-yesno {
+  display: inline-flex;
+  gap: 8px;
+}
+.pa-yesno-btn {
+  flex: 1 0 90px;
+  position: relative;
+  padding: 10px 16px;
+  border: 1px solid var(--pa-border);
+  border-radius: 8px;
+  background: white;
+  text-align: center;
+  cursor: pointer;
+  font-weight: 600;
+  user-select: none;
+}
+.pa-yesno-btn input { position: absolute; opacity: 0; pointer-events: none; }
+.pa-yesno-btn.is-selected {
+  background: var(--pa-brand);
+  border-color: var(--pa-brand);
+  color: white;
+}
+
+.pa-upload {
+  display: flex; flex-wrap: wrap; align-items: center; gap: 10px;
+}
+.pa-upload input[type="file"] {
+  font-size: 13px;
+}
+
+.pa-repeatable { display: flex; flex-direction: column; gap: 14px; }
+.pa-repeatable-entry {
+  display: flex; flex-direction: column; gap: 10px;
+  padding: 14px;
+  border: 1px solid var(--pa-border);
+  border-radius: 8px;
+  background: #fafafa;
+}
+.pa-repeatable-head {
+  display: flex; justify-content: space-between; align-items: center;
+  font: 700 11px var(--font-mono, monospace);
+  color: var(--pa-muted);
+}
+.pa-repeatable-head button {
+  padding: 3px 9px;
+  border: 1px solid var(--pa-border);
+  border-radius: 6px;
+  background: white;
+  font-size: 11px;
+  color: var(--pa-err);
+  cursor: pointer;
+}
+.pa-add-entry {
+  padding: 10px;
+  border: 1px dashed var(--pa-border);
+  border-radius: 8px;
+  background: transparent;
+  color: var(--pa-brand);
+  font-weight: 600;
+  cursor: pointer;
+}
+
+.pa-signature-hint {
+  margin-top: 20px;
+  padding: 10px 14px;
+  background: #eff6ff;
+  border: 1px solid #bfdbfe;
+  color: var(--pa-brand-dark);
+  border-radius: 8px;
+  font-size: 13px;
+}
+
+.pa-nav {
+  display: flex; justify-content: space-between; gap: 10px;
+  margin-top: 24px; padding-top: 18px;
+  border-top: 1px solid var(--pa-border);
+}
+.pa-nav button {
+  flex: 1;
+  padding: 12px 18px;
+  border: 1px solid var(--pa-border);
+  border-radius: 8px;
+  background: white;
+  color: var(--pa-text);
+  font: inherit;
+  font-weight: 600;
+  cursor: pointer;
+  transition: background .12s;
+}
+.pa-nav button:hover:not(:disabled) { background: var(--pa-bg); }
+.pa-nav button:disabled { opacity: .5; cursor: not-allowed; }
+.pa-nav .pa-primary {
+  background: var(--pa-brand);
+  border-color: var(--pa-brand);
+  color: white;
+}
+.pa-nav .pa-primary:hover:not(:disabled) { background: var(--pa-brand-dark); }
+
+.pa-center { text-align: center; padding: 48px 28px; }
+.pa-center h1 { margin: 10px 0; }
+.pa-success .pa-check-mark {
+  display: grid; place-items: center;
+  width: 64px; height: 64px;
+  border-radius: 50%;
+  background: var(--pa-ok);
+  color: white;
+  font: 700 36px/1 sans-serif;
+  margin: 0 auto 10px;
+}
+.pa-muted { color: var(--pa-muted); font-size: 13px; }
+
+.pa-footer {
+  padding: 20px;
+  text-align: center;
+  color: var(--pa-muted);
+  font-size: 13px;
+}
+.pa-footer a { color: var(--pa-brand); text-decoration: none; }
+
+.pa-spinner {
+  margin: 60px auto;
+  width: 32px; height: 32px;
+  border: 3px solid var(--pa-border);
+  border-top-color: var(--pa-brand);
+  border-radius: 50%;
+  animation: pa-spin 1s linear infinite;
+}
+@keyframes pa-spin { to { transform: rotate(360deg); } }
+
+@media (min-width: 720px) {
+  .pa-card { padding: 32px 36px; }
+  .pa-section-title { font-size: 26px; }
+}

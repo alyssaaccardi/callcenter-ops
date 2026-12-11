@@ -42,6 +42,7 @@ import BelizeGridWatch from './modules/BelizeGridWatch';
 import QaTesting from './modules/QaTesting';
 import AiBotQc, { RecordingView } from './modules/AiBotQc';
 import OnboardingBoard from './modules/OnboardingBoard';
+import PublicApplyPage from './pages/PublicApplyPage';
 
 // Single source of truth for which "experience" a user gets at the root URL.
 // scriptor-only users get the chrome-less Rob-osetta Stone app (no sidebar);
@@ -196,7 +197,25 @@ function ProtectedRoute({ children }) {
   return children;
 }
 
+// The public candidate-application flow renders OUTSIDE AuthProvider so it
+// never attempts to call /api/me, and uses publicApi (no 401 interceptor) so
+// a 404/410 from the token lookup doesn't bounce the candidate to /login.
+function PublicRoutes() {
+  return (
+    <Routes>
+      <Route path="/apply/:token" element={<PublicApplyPage />} />
+    </Routes>
+  );
+}
+
 export default function App() {
+  if (typeof window !== 'undefined' && /^\/apply\//.test(window.location.pathname)) {
+    return (
+      <BrowserRouter>
+        <PublicRoutes />
+      </BrowserRouter>
+    );
+  }
   return (
     <BrowserRouter>
       <AuthProvider>
@@ -205,6 +224,7 @@ export default function App() {
           <Routes>
             <Route path="/login"          element={<LoginPage />} />
             <Route path="/dialed-in"      element={<DialedInPage />} />
+            <Route path="/apply/:token"   element={<PublicApplyPage />} />
             <Route path="/support-dash"   element={<SupportTVPage />} />
             <Route path="/tech-dash"      element={<TechTVPage />} />
             <Route path="/admin-tv"       element={<AdminTVPage />} />

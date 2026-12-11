@@ -204,6 +204,49 @@ ensureColumn('email_messages', 'template_key', 'TEXT');
 ensureColumn('email_messages', 'template_version', 'INTEGER');
 ensureColumn('email_messages', 'reply_to_tag', 'TEXT');
 
+// ─── Public candidate application form ──────────────────────────────────────
+ensureColumn('candidates', 'application_expires_at', 'TEXT');
+ensureColumn('candidates', 'knockout_flags_json', "TEXT NOT NULL DEFAULT '[]'");
+ensureColumn('application_submissions', 'form_version', 'INTEGER');
+ensureColumn('application_submissions', 'ip_address', 'TEXT');
+ensureColumn('application_submissions', 'user_agent', 'TEXT');
+ensureColumn('application_submissions', 'knockout_flags_json', "TEXT NOT NULL DEFAULT '[]'");
+ensureColumn('application_submissions', 'resume_s3_key', 'TEXT');
+ensureColumn('application_submissions', 'signature_text', 'TEXT');
+
+db.exec(`
+CREATE TABLE IF NOT EXISTS application_forms (
+  id INTEGER PRIMARY KEY AUTOINCREMENT,
+  track TEXT NOT NULL,
+  position TEXT NOT NULL,
+  version INTEGER NOT NULL DEFAULT 1,
+  active INTEGER NOT NULL DEFAULT 1,
+  schema_json TEXT NOT NULL,
+  updated_by TEXT NOT NULL DEFAULT 'system',
+  updated_at TEXT NOT NULL DEFAULT (datetime('now'))
+);
+CREATE INDEX IF NOT EXISTS idx_application_forms_scope ON application_forms(track, position, active);
+
+CREATE TABLE IF NOT EXISTS application_form_versions (
+  id INTEGER PRIMARY KEY AUTOINCREMENT,
+  form_id INTEGER NOT NULL REFERENCES application_forms(id) ON DELETE CASCADE,
+  version INTEGER NOT NULL,
+  schema_json TEXT NOT NULL,
+  updated_by TEXT NOT NULL,
+  updated_at TEXT NOT NULL DEFAULT (datetime('now'))
+);
+
+CREATE TABLE IF NOT EXISTS application_drafts (
+  token TEXT PRIMARY KEY,
+  candidate_id INTEGER NOT NULL REFERENCES candidates(id) ON DELETE CASCADE,
+  form_id INTEGER REFERENCES application_forms(id),
+  form_version INTEGER,
+  draft_json TEXT NOT NULL,
+  current_section INTEGER DEFAULT 0,
+  last_saved_at TEXT NOT NULL DEFAULT (datetime('now'))
+);
+`);
+
 // Rejection reason captured when a candidate moves to Rejected
 ensureColumn('candidates', 'rejection_reason', 'TEXT');
 ensureColumn('candidates', 'rejection_notes', 'TEXT');

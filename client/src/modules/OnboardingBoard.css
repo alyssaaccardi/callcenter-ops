@@ -487,6 +487,23 @@
 .onboarding-badge { display: inline-flex; align-items: center; gap: 3px; padding: 2px 7px; border-radius: 20px; font: 600 10px var(--font-sans); }
 .onboarding-badge.is-warn { background: var(--warn-050, #fff7e6); color: var(--warn-800, #7a4a00); }
 .onboarding-badge.is-info { background: var(--royal-600); color: white; }
+.onboarding-badge.is-ok { background: var(--ok-050, #e6f7ea); color: var(--ok-800, #0a5d2a); }
+.onboarding-badge.is-crit { background: var(--crit-050); color: var(--crit-700); }
+
+.cdrawer-app-meta { display: flex; align-items: center; gap: 7px; margin-bottom: 8px; flex-wrap: wrap; }
+.cdrawer-app-section { padding: 10px 0; border-bottom: 1px solid var(--border); }
+.cdrawer-app-section:last-child { border-bottom: 0; }
+.cdrawer-app-section h4 { margin: 0 0 6px; font: 650 12px var(--font-sans); color: var(--text-strong); }
+.cdrawer-app-section dl.cdrawer-dl { grid-template-columns: 130px 1fr; font-size: 12px; }
+.cdrawer-app-section ol { padding-left: 20px; margin: 0; font-size: 12px; }
+.cdrawer-app-section ol li { margin-bottom: 8px; }
+
+@media print {
+  .cdrawer-head-actions, .cdrawer-lifecycle-actions, .cdrawer-interview-actions,
+  .otpl-subtabs, .ib-toolbar, .sidebar, .topbar { display: none !important; }
+  .cdrawer-backdrop { position: static; background: white; }
+  .cdrawer { width: 100% !important; height: auto !important; box-shadow: none !important; }
+}
 
 .onboarding-calls { margin-top: 8px; padding: 7px 9px; border: 1px dashed var(--border); border-radius: var(--r-sm); display: flex; flex-direction: column; gap: 4px; font-size: 10.5px; color: var(--text-muted); }
 .onboarding-log-call-btn { display: inline-flex; align-items: center; gap: 5px; padding: 4px 9px; border: 0; border-radius: var(--r-sm); background: var(--royal-050); color: var(--royal-700); font: 600 10.5px var(--font-sans); cursor: pointer; align-self: flex-start; }

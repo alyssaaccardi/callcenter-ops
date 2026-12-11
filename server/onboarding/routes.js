@@ -10,6 +10,7 @@ const emailParser = require('./services/email-parser');
 const resumeStorage = require('./services/resume-storage');
 const reminders = require('./services/reminders');
 const backup = require('./services/backup');
+const applicationForm = require('./application-form');
 
 const router = express.Router();
 const STAGES = [
@@ -45,6 +46,7 @@ const APPLICATION_BASE_URL = process.env.ONBOARDING_APP_BASE_URL || 'https://ops
 const clients = new Set();
 
 templates.seedDefaults();
+applicationForm.seedDefault();
 
 // Start the Gmail sync loop. It no-ops on each tick until the mailbox is
 // connected + config is complete.
@@ -955,6 +957,93 @@ router.post('/candidates/:id/send-trigger', async (req, res) => {
     console.error('[onboarding] trigger send failed:', error.message);
     res.status(502).json({ error: error.message });
   }
+});
+
+// ─── Application forms (admin) ──────────────────────────────────────────────
+
+router.get('/application-forms', (req, res) => {
+  res.json({ forms: applicationForm.listForms() });
+});
+
+router.get('/application-forms/:id', (req, res) => {
+  const form = applicationForm.getForm(Number(req.params.id));
+  if (!form) return res.status(404).json({ error: 'Form not found' });
+  res.json({ form: { ...form, schema: JSON.parse(form.schema_json) } });
+});
+
+router.patch('/application-forms/:id', requireSuperAdmin, (req, res) => {
+  try {
+    const updated = applicationForm.updateForm(
+      Number(req.params.id),
+      { schema: req.body?.schema, active: req.body?.active },
+      actor(req),
+    );
+    recordActivity(actor(req), 'application_form_edited', 'application_form', updated.id, {
+      version: updated.version,
+    });
+    broadcast({ type: 'refresh' });
+    res.json({ form: updated });
+  } catch (error) {
+    res.status(500).json({ error: error.message });
+  }
+});
+
+router.get('/application-forms/:id/versions', (req, res) => {
+  res.json({ versions: applicationForm.listVersions(Number(req.params.id)) });
+});
+
+router.post('/application-forms/:id/restore/:version', requireSuperAdmin, (req, res) => {
+  try {
+    const restored = applicationForm.restoreVersion(
+      Number(req.params.id),
+      Number(req.params.version),
+      actor(req),
+    );
+    recordActivity(actor(req), 'application_form_restored', 'application_form', restored.id, {
+      version: restored.version,
+    });
+    broadcast({ type: 'refresh' });
+    res.json({ form: restored });
+  } catch (error) {
+    res.status(500).json({ error: error.message });
+  }
+});
+
+router.get('/candidates/:id/application', (req, res) => {
+  const candidateId = Number(req.params.id);
+  const sub = db.prepare(`
+    SELECT * FROM application_submissions
+    WHERE candidate_id = ?
+    ORDER BY submitted_at DESC LIMIT 1
+  `).get(candidateId);
+  if (!sub) return res.json({ submitted: false });
+  let form = null;
+  if (sub.form_version) {
+    // Find the form for this candidate and pull the right version
+    const candidate = fetchCandidate(candidateId);
+    const current = applicationForm.resolveFormForCandidate(candidate);
+    if (current) {
+      const schema = current.version === sub.form_version
+        ? JSON.parse(current.schema_json)
+        : applicationForm.getVersionSchema(current.id, sub.form_version);
+      form = { id: current.id, version: sub.form_version, schema };
+    }
+  }
+  res.json({
+    submitted: true,
+    submission: {
+      id: sub.id,
+      submitted_at: sub.submitted_at,
+      answers: JSON.parse(sub.answers_json),
+      form_version: sub.form_version,
+      ip_address: sub.ip_address,
+      user_agent: sub.user_agent,
+      knockout_flags: JSON.parse(sub.knockout_flags_json || '[]'),
+      resume_s3_key: sub.resume_s3_key,
+      signature: sub.signature_text,
+    },
+    form,
+  });
 });
 
 router.patch('/triggers/:trigger_key', requireSuperAdmin, (req, res) => {
@@ -2042,4 +2131,7 @@ router.post('/inbox/threads/:id/unread', async (req, res) => {
   }
 });
 
+// Expose the SSE broadcast so the public application routes can poke the
+// same stream when a candidate submits.
+router.__broadcast = broadcast;
 module.exports = router;

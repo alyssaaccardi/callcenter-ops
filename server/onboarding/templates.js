@@ -21,6 +21,7 @@ const MERGE_FIELDS = [
 ];
 
 const TEMPLATE_KEYS = [
+  'application_received',
   'interview_invite',
   'interview_reschedule',
   'interview_reminder_24h',
@@ -37,6 +38,7 @@ const TEMPLATE_KEYS = [
 ];
 
 const TRIGGER_DEFAULTS = [
+  { trigger_key: 'application_received',              template_key: 'application_received',    send_mode: 'auto' },
   { trigger_key: 'stage_interview_set',               template_key: 'interview_invite',        send_mode: 'confirm' },
   { trigger_key: 'stage_interview_reschedule',        template_key: 'interview_reschedule',    send_mode: 'confirm' },
   { trigger_key: 'stage_rejected_pre_interview',      template_key: 'reject_resume',           send_mode: 'confirm' },
@@ -231,6 +233,18 @@ Your training begins {{training_dates}} and the rest of the team will be in touc
 If you have any questions in the meantime, just reply to this email.
 
 Welcome aboard,
+
+{{sender_name}}
+Answering Legal Recruiting`,
+  },
+  application_received: {
+    subject: 'We got your application — Answering Legal',
+    body:
+`Hi {{first_name}},
+
+Thanks for submitting your application for the {{position}} role at Answering Legal. We've got everything and the recruiting team will review shortly.
+
+If we're moving forward, you'll hear from us within a few business days.
 
 {{sender_name}}
 Answering Legal Recruiting`,

@@ -8748,7 +8748,14 @@ import('./gridwatch.mjs')
 const { router: qaRouter } = require('./qa/routes');
 app.use('/api/qa', qaRouter);
 app.use('/api/ai-bot-qc', require('./ai-bot-qc/routes'));
-app.use('/api/onboarding', requireRole('super_admin', 'onboarding'), require('./server/onboarding/routes'));
+const _onboardingRoutes = require('./server/onboarding/routes');
+const _publicApplyRoutes = require('./server/onboarding/public-routes').build({
+  broadcast: _onboardingRoutes.__broadcast,
+});
+// Public, unauthenticated candidate application endpoints. Mounted BEFORE the
+// authenticated onboarding routes so they are not caught by requireRole.
+app.use('/api/public/apply', _publicApplyRoutes);
+app.use('/api/onboarding', requireRole('super_admin', 'onboarding'), _onboardingRoutes);
 
 app.use('/api/grid', requireRole('super_admin', 'staffing'), (req, res, next) => {
   if (!_gridwatchRouter) return res.status(503).json({ error: 'Grid Watch initializing' });

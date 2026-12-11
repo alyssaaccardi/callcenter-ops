@@ -388,6 +388,12 @@ export default function OnboardingBoard() {
                         {candidate.unread_count > 0 && (
                           <span className="onboarding-badge is-info" title={`${candidate.unread_count} unread`}>{candidate.unread_count}</span>
                         )}
+                        {candidate.application_status === 'submitted' && (
+                          <span className="onboarding-badge is-ok" title="Application submitted">Application ✓</span>
+                        )}
+                        {candidate.knockout_flags_json && candidate.knockout_flags_json !== '[]' && (
+                          <span className="onboarding-badge is-crit" title="Knockout flags on application">⚠ Flag</span>
+                        )}
                       </div>
 
                       {stage === 'Call for Interview' && (
