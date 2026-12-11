@@ -163,10 +163,24 @@ function isAuthFailure(error) {
 
 function markUnhealthy(reason) {
   try {
+    const previouslyHealthy = db.prepare('SELECT healthy FROM gmail_connection WHERE id = 1').get()?.healthy;
     db.prepare(`
       UPDATE gmail_connection SET healthy = 0, last_sync_error = ?, last_sync_at = datetime('now')
       WHERE id = 1
     `).run(String(reason).slice(0, 500));
+    // Only notify once per failure (not every subsequent tick)
+    if (previouslyHealthy === 1) {
+      try {
+        const { notifySuperAdmins } = require('./notifications');
+        // Fire-and-forget; we cannot email via Gmail (that's broken), so Slack + activity_log only
+        void notifySuperAdmins({
+          subject: `Onboarding inbox: sync paused — authentication failed`,
+          body: `The shared mailbox (${SHARED_MAILBOX}) returned an auth error and the sync loop was paused.\n\nReason: ${reason}\n\nReconnect at /dashboard → Onboarding → Inbox (super_admin only).`,
+          slack: `:warning: *Onboarding inbox sync paused* — auth failure on ${SHARED_MAILBOX}. Reconnect: https://ops.answeringlegal.com/dashboard`,
+          gmail: null,
+        });
+      } catch (_) { /* best-effort */ }
+    }
   } catch (_) { /* ignore */ }
 }
 
