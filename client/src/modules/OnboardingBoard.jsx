@@ -429,17 +429,6 @@ export default function OnboardingBoard() {
             >
               <Users size={14} /> Board
             </button>
-            {isManager && (
-              <button
-                type="button"
-                role="tab"
-                aria-selected={view === 'reports'}
-                className={view === 'reports' ? 'active' : ''}
-                onClick={() => setView('reports')}
-              >
-                <TrendingUp size={14} /> Admin Snapshot
-              </button>
-            )}
             <button
               type="button"
               role="tab"
@@ -476,6 +465,17 @@ export default function OnboardingBoard() {
             >
               <UsersIcon size={14} /> People
             </button>
+            {isManager && (
+              <button
+                type="button"
+                role="tab"
+                aria-selected={view === 'reports'}
+                className={view === 'reports' ? 'active' : ''}
+                onClick={() => setView('reports')}
+              >
+                <TrendingUp size={14} /> Admin Snapshot
+              </button>
+            )}
             {isManager && (
               <button
                 type="button"
