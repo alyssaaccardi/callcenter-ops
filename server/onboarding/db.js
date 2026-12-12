@@ -324,6 +324,23 @@ ensureColumn('interviews', 'reminder_1h_sent_at', 'TEXT');
 ensureColumn('interviews', 'application_nudge_sent_at', 'TEXT');
 
 ensureColumn('training_sessions', 'reminder_24h_sent_at', 'TEXT');
+ensureColumn('training_sessions', 'trainer_email', 'TEXT');
+ensureColumn('training_sessions', 'trainer_name', 'TEXT');
+ensureColumn('training_sessions', 'num_days', 'INTEGER NOT NULL DEFAULT 1');
+ensureColumn('training_sessions', 'daily_start_time', 'TEXT');
+ensureColumn('training_sessions', 'daily_end_time', 'TEXT');
+ensureColumn('training_sessions', 'notes', 'TEXT');
+ensureColumn('training_sessions', 'status', "TEXT NOT NULL DEFAULT 'scheduled'");
+ensureColumn('training_sessions', 'updated_at', 'TEXT');
+
+ensureColumn('candidate_training', 'status', "TEXT NOT NULL DEFAULT 'enrolled'");
+ensureColumn('candidate_training', 'attendance_json', "TEXT NOT NULL DEFAULT '[]'");
+ensureColumn('candidate_training', 'trainee_notes', 'TEXT');
+ensureColumn('candidate_training', 'moved_from_session_id', 'INTEGER');
+ensureColumn('candidate_training', 'outcome_at', 'TEXT');
+
+db.exec('CREATE INDEX IF NOT EXISTS idx_training_sessions_status ON training_sessions(status, start_at)');
+db.exec('CREATE INDEX IF NOT EXISTS idx_candidate_training_status ON candidate_training(training_session_id, status)');
 
 ensureColumn('email_messages', 'sent_by_user', 'TEXT');
 

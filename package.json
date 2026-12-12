@@ -7,7 +7,8 @@
     "start": "node server.js",
     "dev": "concurrently --names \"server,client,tunnel\" --prefix-colors \"cyan,green,magenta\" \"node --watch server.js\" \"npm run dev --prefix client\" \"~/cloudflared tunnel --url http://localhost:3001\"",
     "build": "npm run build --prefix client",
-    "tunnel": "~/cloudflared tunnel --url http://localhost:3001"
+    "tunnel": "~/cloudflared tunnel --url http://localhost:3001",
+    "onboarding:check": "node -e \"require('dotenv').config(); require('./server/onboarding/services/preflight').run().then(r => { console.log(r.summary); for (const c of r.checks) console.log((c.ok ? '\\u2713' : '\\u2717'), c.name + ':', c.detail); process.exit(r.ok ? 0 : 1); });\""
   },
   "dependencies": {
     "@anthropic-ai/sdk": "^0.105.0",

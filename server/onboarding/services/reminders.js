@@ -10,6 +10,7 @@ const notifications = require('./notifications');
 
 const APPLICATION_BASE_URL = process.env.ONBOARDING_APP_BASE_URL || 'https://ops.answeringlegal.com';
 const UNRESPONSIVE_DAYS = Number(process.env.ONBOARDING_UNRESPONSIVE_DAYS) || 3;
+const JOBS_ENABLED = String(process.env.ONBOARDING_JOBS_ENABLED || 'true').toLowerCase() !== 'false';
 const CHECK_INTERVAL_MS = 60 * 1000;
 const SEND_FAILURE_THRESHOLD = 5;
 let timer = null;
@@ -217,6 +218,7 @@ async function autoMoveUnresponsive() {
 
 async function tick() {
   if (tickInFlight) return;
+  if (!JOBS_ENABLED) return;
   tickInFlight = true;
   try {
     await dispatchInterviewReminders();
@@ -241,6 +243,10 @@ async function tick() {
 
 function start() {
   if (timer) return;
+  if (!JOBS_ENABLED) {
+    console.log('[reminders] loop NOT STARTED (ONBOARDING_JOBS_ENABLED=false)');
+    return;
+  }
   timer = setInterval(() => { void tick(); }, CHECK_INTERVAL_MS);
   if (timer.unref) timer.unref();
   console.log('[reminders] loop started, interval', CHECK_INTERVAL_MS, 'ms');

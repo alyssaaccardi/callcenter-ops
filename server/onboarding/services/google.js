@@ -39,9 +39,9 @@ function buildTrainingEventShape({ session, attendeeEmails }) {
   const n = (attendeeEmails || []).length;
   return {
     summary: `Training – ${session?.name || 'session'} (${n} attendee${n === 1 ? '' : 's'})`,
-    description: session?.description || '',
+    description: session?.description || session?.notes || '',
     start: { dateTime: session?.start?.toISOString?.(), timeZone: TIME_ZONE },
-    end: { dateTime: session?.end?.toISOString?.(), timeZone: TIME_ZONE },
+    end:   { dateTime: session?.end?.toISOString?.(),   timeZone: TIME_ZONE },
     colorId: TRAINING_COLOR_ID,
     extendedProperties: {
       private: {
@@ -51,6 +51,11 @@ function buildTrainingEventShape({ session, attendeeEmails }) {
       },
     },
     attendees: (attendeeEmails || []).filter(Boolean).map(email => ({ email })),
+    guestsCanSeeOtherGuests: false,
+    guestsCanInviteOthers: false,
+    recurrence: session?.numDays && session.numDays > 1
+      ? [`RRULE:FREQ=DAILY;COUNT=${session.numDays}`]
+      : undefined,
   };
 }
 
@@ -172,7 +177,6 @@ async function createTrainingEvent(options) {
       sendUpdates: 'all',
       requestBody: {
         ...shape,
-        guestsCanSeeOtherGuests: false,
         conferenceData: {
           createRequest: {
             requestId: crypto.randomUUID(),
@@ -185,6 +189,73 @@ async function createTrainingEvent(options) {
       || data.hangoutLink
       || null;
     return { eventId: data.id, meetLink };
+  } catch (error) {
+    throw new Error(describeError(error));
+  }
+}
+
+async function updateTrainingEvent(eventId, options) {
+  if (!isReady()) return { eventId };
+  const shape = buildTrainingEventShape(options);
+  const calendar = calendarClient();
+  try {
+    await calendar.events.patch({
+      calendarId: CALENDAR_ID,
+      eventId,
+      sendUpdates: 'all',
+      requestBody: {
+        summary: shape.summary,
+        description: shape.description,
+        start: shape.start,
+        end: shape.end,
+        recurrence: shape.recurrence,
+        attendees: shape.attendees,
+        extendedProperties: shape.extendedProperties,
+      },
+    });
+    return { eventId };
+  } catch (error) {
+    throw new Error(describeError(error));
+  }
+}
+
+async function cancelTrainingEvent(eventId) {
+  if (!isReady()) return { ok: true };
+  const calendar = calendarClient();
+  try {
+    await calendar.events.delete({ calendarId: CALENDAR_ID, eventId, sendUpdates: 'all' });
+    return { ok: true };
+  } catch (error) {
+    if (error.code === 410 || error.response?.status === 410) return { ok: true, alreadyGone: true };
+    throw new Error(describeError(error));
+  }
+}
+
+// Fetch current attendees, add/remove the given email, and rewrite the title
+// with the new count. Returns the updated attendee list for logging.
+async function updateAttendees(eventId, { add = [], remove = [], newTitle }) {
+  if (!isReady()) return { attendees: [], stub: true };
+  const calendar = calendarClient();
+  const { data: current } = await calendar.events.get({ calendarId: CALENDAR_ID, eventId });
+  const existing = new Map(
+    (current.attendees || []).map(a => [String(a.email).toLowerCase(), a]),
+  );
+  for (const email of remove) existing.delete(String(email).toLowerCase());
+  for (const email of add) {
+    const key = String(email).toLowerCase();
+    if (!existing.has(key)) existing.set(key, { email });
+  }
+  const attendees = [...existing.values()];
+  const patchBody = { attendees };
+  if (newTitle) patchBody.summary = newTitle;
+  try {
+    await calendar.events.patch({
+      calendarId: CALENDAR_ID,
+      eventId,
+      sendUpdates: 'all',
+      requestBody: patchBody,
+    });
+    return { attendees };
   } catch (error) {
     throw new Error(describeError(error));
   }
@@ -272,6 +343,9 @@ module.exports = {
   updateInterviewEvent,
   cancelInterviewEvent,
   createTrainingEvent,
+  updateTrainingEvent,
+  cancelTrainingEvent,
+  updateAttendees,
   sendEmail,
   checkCalendarAccess,
   buildInterviewEventShape,

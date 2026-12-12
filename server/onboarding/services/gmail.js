@@ -41,6 +41,15 @@ const CLIENT_SECRET = process.env.GOOGLE_CLIENT_SECRET || '';
 const CALLBACK_URL = process.env.ONBOARDING_GMAIL_CALLBACK_URL
   || 'http://localhost:3001/api/onboarding/gmail/callback';
 const SHARED_MAILBOX = (process.env.ONBOARDING_SHARED_MAILBOX || '').toLowerCase();
+const DEV_EMAIL_OVERRIDE = (process.env.ONBOARDING_DEV_EMAIL_OVERRIDE || '').trim();
+
+function applyDevRedirect(to, subject) {
+  if (!DEV_EMAIL_OVERRIDE) return { to, subject };
+  const prefixed = subject?.startsWith(`[DEV → ${to}]`)
+    ? subject
+    : `[DEV → ${to}] ${subject || ''}`;
+  return { to: DEV_EMAIL_OVERRIDE, subject: prefixed };
+}
 
 const SYNC_INTERVAL_MS = 45_000;
 let syncTimer = null;
@@ -481,11 +490,12 @@ async function sendReply({ threadId, to, subject, body, sentByUser, candidateId,
   const replyTo = tagReplyTo(SHARED_MAILBOX, resolvedCandidateId);
 
   const bodyWithSignature = String(body) + buildSignature(sentByUser);
+  const { to: actualTo, subject: actualSubject } = applyDevRedirect(to, subject);
 
   const raw = buildRawMime({
-    to,
+    to: actualTo,
     from: SHARED_MAILBOX,
-    subject,
+    subject: actualSubject,
     body: bodyWithSignature,
     inReplyTo,
     references,
@@ -522,7 +532,8 @@ async function sendCompose({ to, subject, body, sentByUser, candidateId, templat
   const gmailClient = sync.makeGmailClient(oauth);
   const bodyWithSig = String(body) + buildSignature(sentByUser);
   const replyTo = tagReplyTo(SHARED_MAILBOX, candidateId);
-  const raw = buildRawMime({ to, from: SHARED_MAILBOX, subject, body: bodyWithSig, replyTo });
+  const { to: actualTo, subject: actualSubject } = applyDevRedirect(to, subject);
+  const raw = buildRawMime({ to: actualTo, from: SHARED_MAILBOX, subject: actualSubject, body: bodyWithSig, replyTo });
   const { data } = await gmailClient.users.messages.send({
     userId: 'me',
     requestBody: { raw },

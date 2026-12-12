@@ -11,6 +11,7 @@ const resumeStorage = require('./services/resume-storage');
 const reminders = require('./services/reminders');
 const backup = require('./services/backup');
 const applicationForm = require('./application-form');
+const preflight = require('./services/preflight');
 
 const router = express.Router();
 const STAGES = [
@@ -443,6 +444,50 @@ router.get('/people', (req, res) => {
   res.json({ people: rows, count: rows.length });
 });
 
+router.get('/system/preflight', requireSuperAdmin, async (req, res) => {
+  try {
+    const result = await preflight.run();
+    res.json(result);
+  } catch (error) {
+    console.error('[onboarding] preflight failed:', error.message);
+    res.status(500).json({ error: error.message });
+  }
+});
+
+router.get('/system/env-flags', (req, res) => {
+  const jobs = String(process.env.ONBOARDING_JOBS_ENABLED || 'true').toLowerCase() !== 'false';
+  res.json({
+    jobsEnabled: jobs,
+    devEmailOverride: Boolean(process.env.ONBOARDING_DEV_EMAIL_OVERRIDE),
+    devEmailOverrideAddress: isSuperAdmin(req)
+      ? (process.env.ONBOARDING_DEV_EMAIL_OVERRIDE || null) : null,
+  });
+});
+
+router.post('/users/:email/role/onboarding', requireSuperAdmin, (req, res) => {
+  const email = String(req.params.email).toLowerCase();
+  const fs = require('fs');
+  const path = require('path');
+  const USERS_FILE = path.join(__dirname, '..', '..', 'users.json');
+  try {
+    const users = JSON.parse(fs.readFileSync(USERS_FILE, 'utf8'));
+    const u = users[email] || Object.entries(users).find(([k]) => k.toLowerCase() === email)?.[1];
+    if (!u) return res.status(404).json({ error: 'User not found' });
+    const additional = new Set([...(u.additionalRoles || [])]);
+    const grant = req.body?.action !== 'revoke';
+    if (grant) additional.add('onboarding');
+    else additional.delete('onboarding');
+    u.additionalRoles = [...additional];
+    fs.writeFileSync(USERS_FILE, JSON.stringify(users, null, 2));
+    recordActivity(actor(req), grant ? 'onboarding_role_granted' : 'onboarding_role_revoked',
+      'user', email, {});
+    broadcast({ type: 'refresh' });
+    res.json({ ok: true, additionalRoles: u.additionalRoles });
+  } catch (error) {
+    res.status(500).json({ error: error.message });
+  }
+});
+
 router.get('/system/backups', requireSuperAdmin, (req, res) => {
   res.json({
     configured: backup.isConfigured(),
@@ -523,6 +568,412 @@ router.get('/people/export.csv', (req, res) => {
   res.setHeader('Content-Disposition', `attachment; filename="onboarding-people-${new Date().toISOString().slice(0, 10)}.csv"`);
   recordActivity(actor(req), 'people_csv_exported', 'onboarding', 'people', { row_count: rows.length });
   res.send(csv);
+});
+
+// ─── Training sessions ──────────────────────────────────────────────────────
+
+const TIME_ZONE = 'America/New_York';
+
+function dailyStartAsUtcIso(dateStr, timeStr) {
+  const [y, mo, d] = String(dateStr).split('-').map(Number);
+  const [h, mi] = String(timeStr).split(':').map(Number);
+  let utc = Date.UTC(y, mo - 1, d, h, mi);
+  for (let i = 0; i < 3; i++) {
+    const parts = new Intl.DateTimeFormat('en-US', {
+      timeZone: TIME_ZONE, hour12: false,
+      year: 'numeric', month: '2-digit', day: '2-digit',
+      hour: '2-digit', minute: '2-digit',
+    }).formatToParts(new Date(utc));
+    const m = Object.fromEntries(parts.map(p => [p.type, p.value]));
+    const etUtc = Date.UTC(+m.year, +m.month - 1, +m.day,
+      m.hour === '24' ? 0 : +m.hour, +m.minute);
+    const target = Date.UTC(y, mo - 1, d, h, mi);
+    const diff = target - etUtc;
+    if (diff === 0) break;
+    utc += diff;
+  }
+  return new Date(utc).toISOString();
+}
+
+function trainingSessionTitle(name, n) {
+  return `Training – ${name} (${n} attendee${n === 1 ? '' : 's'})`;
+}
+
+function fetchTrainingSession(id) {
+  const session = db.prepare(`
+    SELECT ts.*,
+      (SELECT COUNT(*) FROM candidate_training ct WHERE ct.training_session_id = ts.id AND ct.status != 'moved') AS enrolled_count
+    FROM training_sessions ts WHERE ts.id = ?
+  `).get(id);
+  if (!session) return null;
+  const roster = db.prepare(`
+    SELECT ct.candidate_id, ct.status, ct.attendance_json, ct.trainee_notes, ct.enrolled_at, ct.outcome_at,
+           c.name, c.email, c.phone, c.stage, c.rejection_reason
+    FROM candidate_training ct
+    JOIN candidates c ON c.id = ct.candidate_id
+    WHERE ct.training_session_id = ?
+    ORDER BY ct.enrolled_at ASC
+  `).all(id).map(r => ({ ...r, attendance: JSON.parse(r.attendance_json || '[]') }));
+  return { ...session, roster };
+}
+
+router.get('/trainings', (req, res) => {
+  const filter = String(req.query.filter || 'all');
+  let where = 'ts.status != ?';
+  const params = ['cancelled'];
+  if (filter === 'upcoming')  { where += " AND datetime(ts.start_at) >= datetime('now', '-6 hours')"; }
+  if (filter === 'past')      { where += " AND datetime(ts.start_at) <  datetime('now', '-6 hours')"; }
+  const rows = db.prepare(`
+    SELECT ts.*,
+      (SELECT COUNT(*) FROM candidate_training ct WHERE ct.training_session_id = ts.id AND ct.status != 'moved') AS enrolled_count
+    FROM training_sessions ts
+    WHERE ${where}
+    ORDER BY ts.start_at ${filter === 'past' ? 'DESC' : 'ASC'}
+    LIMIT 200
+  `).all(...params);
+  res.json({ trainings: rows });
+});
+
+router.post('/trainings', async (req, res) => {
+  const {
+    title, start_date, num_days, daily_start_time, daily_end_time,
+    trainerEmail, capacity, notes,
+  } = req.body || {};
+  if (!title || !start_date || !num_days || !daily_start_time || !daily_end_time || !trainerEmail) {
+    return res.status(400).json({ error: 'title, start_date, num_days, daily_start_time, daily_end_time, trainerEmail required' });
+  }
+  const interviewer = listInterviewers().find(u => u.email.toLowerCase() === String(trainerEmail).toLowerCase());
+  if (!interviewer) return res.status(400).json({ error: 'Trainer must be an onboarding user.' });
+
+  const startIso = dailyStartAsUtcIso(start_date, daily_start_time);
+  const endIso   = dailyStartAsUtcIso(start_date, daily_end_time);
+  if (new Date(endIso) <= new Date(startIso)) {
+    return res.status(400).json({ error: 'Daily end time must be after daily start time.' });
+  }
+
+  const user = actor(req);
+  let eventId = null, meetLink = null;
+
+  try {
+    const { data: calendarResult } = { data: await google.createTrainingEvent({
+      session: {
+        id: 'pending', name: title,
+        start: new Date(startIso), end: new Date(endIso),
+        numDays: Number(num_days),
+        notes,
+      },
+      attendeeEmails: [interviewer.email],
+    }) };
+    eventId = calendarResult.eventId;
+    meetLink = calendarResult.meetLink;
+  } catch (error) {
+    console.error('[onboarding] createTrainingEvent failed:', error.message);
+    return res.status(502).json({ error: error.message || 'Calendar event failed.' });
+  }
+
+  let sessionId;
+  try {
+    const result = db.prepare(`
+      INSERT INTO training_sessions
+        (calendar_event_id, title, meet_link, start_at, end_at, capacity,
+         trainer_email, trainer_name, num_days, daily_start_time, daily_end_time,
+         notes, status, created_by, updated_at)
+      VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, 'scheduled', ?, datetime('now'))
+    `).run(
+      eventId, title, meetLink,
+      toSqlDate(new Date(startIso)), toSqlDate(new Date(endIso)),
+      Number(capacity) || null,
+      interviewer.email, interviewer.name,
+      Number(num_days),
+      daily_start_time, daily_end_time,
+      String(notes || '').trim() || null,
+      user,
+    );
+    sessionId = result.lastInsertRowid;
+    // Patch event extendedProperties with the final session_id now that we have it
+    try {
+      await google.updateTrainingEvent(eventId, {
+        session: {
+          id: sessionId, name: title,
+          start: new Date(startIso), end: new Date(endIso),
+          numDays: Number(num_days),
+          notes,
+        },
+        attendeeEmails: [interviewer.email],
+      });
+    } catch (_) { /* best-effort */ }
+    recordActivity(user, 'training_session_created', 'training_session', sessionId, {
+      title, trainer: interviewer.name, start_at: startIso, num_days,
+    });
+    broadcast({ type: 'refresh' });
+    res.status(201).json({ sessionId, eventId, meetLink });
+  } catch (error) {
+    console.error('[onboarding] training session insert failed:', error.message);
+    try { await google.cancelTrainingEvent(eventId); } catch (_) {}
+    res.status(500).json({ error: 'Could not save the training session.' });
+  }
+});
+
+router.get('/trainings/:id', (req, res) => {
+  const session = fetchTrainingSession(Number(req.params.id));
+  if (!session) return res.status(404).json({ error: 'Session not found' });
+  res.json({ session });
+});
+
+router.patch('/trainings/:id', async (req, res) => {
+  const id = Number(req.params.id);
+  const session = db.prepare('SELECT * FROM training_sessions WHERE id = ?').get(id);
+  if (!session) return res.status(404).json({ error: 'Session not found' });
+  const { title, start_date, num_days, daily_start_time, daily_end_time, notes, status } = req.body || {};
+
+  const user = actor(req);
+  try {
+    const updates = [];
+    const vals = [];
+    if (title) { updates.push('title = ?'); vals.push(title); }
+    if (notes !== undefined) { updates.push('notes = ?'); vals.push(String(notes || '').trim() || null); }
+    if (status) { updates.push('status = ?'); vals.push(String(status)); }
+    let newStart = null, newEnd = null;
+    if (start_date && daily_start_time && daily_end_time) {
+      newStart = new Date(dailyStartAsUtcIso(start_date, daily_start_time));
+      newEnd   = new Date(dailyStartAsUtcIso(start_date, daily_end_time));
+      updates.push('start_at = ?', 'end_at = ?', 'daily_start_time = ?', 'daily_end_time = ?');
+      vals.push(toSqlDate(newStart), toSqlDate(newEnd), daily_start_time, daily_end_time);
+    }
+    if (num_days) { updates.push('num_days = ?'); vals.push(Number(num_days)); }
+    if (updates.length) {
+      updates.push("updated_at = datetime('now')");
+      vals.push(id);
+      db.prepare(`UPDATE training_sessions SET ${updates.join(', ')} WHERE id = ?`).run(...vals);
+    }
+
+    // Push changes to the calendar event
+    if (session.calendar_event_id && (newStart || title || num_days)) {
+      const latest = db.prepare('SELECT * FROM training_sessions WHERE id = ?').get(id);
+      const emails = db.prepare(`
+        SELECT c.email FROM candidate_training ct
+        JOIN candidates c ON c.id = ct.candidate_id
+        WHERE ct.training_session_id = ? AND ct.status = 'enrolled' AND c.email IS NOT NULL
+      `).all(id).map(r => r.email);
+      await google.updateTrainingEvent(session.calendar_event_id, {
+        session: {
+          id, name: latest.title,
+          start: new Date(`${latest.start_at.replace(' ', 'T')}Z`),
+          end:   new Date(`${latest.end_at.replace(' ', 'T')}Z`),
+          numDays: latest.num_days, notes: latest.notes,
+        },
+        attendeeEmails: [latest.trainer_email, ...emails],
+      });
+    }
+    recordActivity(user, 'training_session_updated', 'training_session', id, { title, status });
+    broadcast({ type: 'refresh' });
+    res.json({ ok: true });
+  } catch (error) {
+    console.error('[onboarding] training update failed:', error.message);
+    res.status(500).json({ error: error.message || 'Update failed' });
+  }
+});
+
+router.delete('/trainings/:id', async (req, res) => {
+  const id = Number(req.params.id);
+  const session = db.prepare('SELECT * FROM training_sessions WHERE id = ?').get(id);
+  if (!session) return res.status(404).json({ error: 'Session not found' });
+  if (session.calendar_event_id) {
+    try { await google.cancelTrainingEvent(session.calendar_event_id); }
+    catch (error) { console.error('[onboarding] cancelTrainingEvent failed:', error.message); }
+  }
+  db.prepare("UPDATE training_sessions SET status = 'cancelled', updated_at = datetime('now') WHERE id = ?").run(id);
+  recordActivity(actor(req), 'training_session_cancelled', 'training_session', id, {});
+  broadcast({ type: 'refresh' });
+  res.json({ ok: true });
+});
+
+router.post('/trainings/:id/enroll', async (req, res) => {
+  const sessionId = Number(req.params.id);
+  const candidateId = Number(req.body?.candidateId);
+  const override = Boolean(req.body?.override);
+  if (!Number.isInteger(candidateId)) return res.status(400).json({ error: 'candidateId required' });
+  const session = db.prepare('SELECT * FROM training_sessions WHERE id = ?').get(sessionId);
+  if (!session) return res.status(404).json({ error: 'Session not found' });
+  if (session.status !== 'scheduled') return res.status(409).json({ error: 'Session is not scheduled.' });
+
+  const candidate = fetchCandidate(candidateId);
+  if (!candidate) return res.status(404).json({ error: 'Candidate not found' });
+
+  const existing = db.prepare(`
+    SELECT status FROM candidate_training WHERE candidate_id = ? AND training_session_id = ?
+  `).get(candidateId, sessionId);
+  if (existing && existing.status === 'enrolled') {
+    return res.status(409).json({ error: 'Candidate already enrolled.' });
+  }
+
+  const enrolled = db.prepare(`
+    SELECT COUNT(*) AS n FROM candidate_training WHERE training_session_id = ? AND status != 'moved'
+  `).get(sessionId).n;
+  if (session.capacity && enrolled >= session.capacity && !override) {
+    return res.status(409).json({ error: 'Session is at capacity.', code: 'full', capacity: session.capacity, enrolled });
+  }
+
+  const user = actor(req);
+  try {
+    if (existing) {
+      db.prepare(`UPDATE candidate_training SET status = 'enrolled', enrolled_at = datetime('now')
+                   WHERE candidate_id = ? AND training_session_id = ?`).run(candidateId, sessionId);
+    } else {
+      db.prepare(`INSERT INTO candidate_training (candidate_id, training_session_id, enrolled_at, status, attendance_json)
+                   VALUES (?, ?, datetime('now'), 'enrolled', '[]')`).run(candidateId, sessionId);
+    }
+    db.prepare(`UPDATE candidates SET stage = 'Training Scheduled', updated_at = datetime('now') WHERE id = ?`)
+      .run(candidateId);
+    db.prepare(`INSERT INTO stage_history (candidate_id, from_stage, to_stage, changed_by) VALUES (?, ?, 'Training Scheduled', ?)`)
+      .run(candidateId, candidate.stage, user);
+
+    // Patch calendar event — add candidate as attendee + update title count
+    const newCount = enrolled + (existing && existing.status !== 'enrolled' ? 1 : (existing ? 0 : 1));
+    const newTitle = trainingSessionTitle(session.title, newCount);
+    if (session.calendar_event_id && candidate.email) {
+      try {
+        await google.updateAttendees(session.calendar_event_id, { add: [candidate.email], newTitle });
+      } catch (error) {
+        console.error('[onboarding] calendar updateAttendees failed:', error.message);
+      }
+    }
+    recordActivity(user, 'training_enrolled', 'candidate', candidateId, {
+      name: candidate.name, session_id: sessionId, session_title: session.title,
+    });
+    recordActivity(user, 'training_enrolled', 'training_session', sessionId, {
+      candidate_id: candidateId, candidate_name: candidate.name,
+    });
+    broadcast({ type: 'refresh' });
+    res.json({ ok: true, sessionId, candidateId });
+  } catch (error) {
+    console.error('[onboarding] enroll failed:', error.message);
+    res.status(500).json({ error: 'Could not enroll candidate.' });
+  }
+});
+
+router.post('/trainings/:id/enrollments/:candidateId/outcome', async (req, res) => {
+  const sessionId = Number(req.params.id);
+  const candidateId = Number(req.params.candidateId);
+  const { outcome, notes } = req.body || {};
+  const map = {
+    completed: { stage: 'Training Completed' },
+    failed:    { stage: 'Rejected', rejectionReason: 'Failed training' },
+    no_show:   { stage: 'No-Show' },
+  };
+  if (!map[outcome]) return res.status(400).json({ error: 'Invalid outcome' });
+  const session = db.prepare('SELECT * FROM training_sessions WHERE id = ?').get(sessionId);
+  if (!session) return res.status(404).json({ error: 'Session not found' });
+  const candidate = fetchCandidate(candidateId);
+  if (!candidate) return res.status(404).json({ error: 'Candidate not found' });
+
+  const user = actor(req);
+  const nextStage = map[outcome].stage;
+  try {
+    const tx = db.transaction(() => {
+      db.prepare(`
+        UPDATE candidate_training SET status = ?, outcome_at = datetime('now'), trainee_notes = COALESCE(?, trainee_notes)
+        WHERE candidate_id = ? AND training_session_id = ?
+      `).run(outcome, notes || null, candidateId, sessionId);
+      db.prepare("UPDATE candidates SET stage = ?, updated_at = datetime('now') WHERE id = ?")
+        .run(nextStage, candidateId);
+      if (nextStage === 'Rejected') {
+        db.prepare('UPDATE candidates SET rejection_reason = ?, rejection_notes = ? WHERE id = ?')
+          .run('Failed training', notes || null, candidateId);
+      }
+      db.prepare(`INSERT INTO stage_history (candidate_id, from_stage, to_stage, changed_by) VALUES (?, ?, ?, ?)`)
+        .run(candidateId, candidate.stage, nextStage, user);
+      recordActivity(user, 'training_outcome', 'candidate', candidateId, {
+        name: candidate.name, outcome, next_stage: nextStage,
+        session_id: sessionId, session_title: session.title,
+      });
+    });
+    tx();
+    broadcast({ type: 'refresh' });
+    res.json({ ok: true, nextStage });
+  } catch (error) {
+    console.error('[onboarding] training outcome failed:', error.message);
+    res.status(500).json({ error: error.message || 'Could not record outcome.' });
+  }
+});
+
+router.post('/trainings/:id/enrollments/:candidateId/attendance', (req, res) => {
+  const sessionId = Number(req.params.id);
+  const candidateId = Number(req.params.candidateId);
+  const { attendance, notes } = req.body || {};
+  if (!Array.isArray(attendance)) return res.status(400).json({ error: 'attendance array required' });
+  try {
+    db.prepare(`
+      UPDATE candidate_training
+      SET attendance_json = ?, trainee_notes = COALESCE(?, trainee_notes)
+      WHERE candidate_id = ? AND training_session_id = ?
+    `).run(JSON.stringify(attendance), notes || null, candidateId, sessionId);
+    recordActivity(actor(req), 'training_attendance_updated', 'candidate', candidateId, {
+      session_id: sessionId, day_count: attendance.length,
+    });
+    broadcast({ type: 'refresh' });
+    res.json({ ok: true });
+  } catch (error) {
+    res.status(500).json({ error: error.message });
+  }
+});
+
+router.post('/trainings/:id/enrollments/:candidateId/move', async (req, res) => {
+  const fromSessionId = Number(req.params.id);
+  const candidateId = Number(req.params.candidateId);
+  const toSessionId = Number(req.body?.toSessionId);
+  if (!Number.isInteger(toSessionId)) return res.status(400).json({ error: 'toSessionId required' });
+
+  const from = db.prepare('SELECT * FROM training_sessions WHERE id = ?').get(fromSessionId);
+  const to   = db.prepare('SELECT * FROM training_sessions WHERE id = ?').get(toSessionId);
+  if (!from || !to) return res.status(404).json({ error: 'Session not found' });
+  const candidate = fetchCandidate(candidateId);
+  if (!candidate) return res.status(404).json({ error: 'Candidate not found' });
+
+  const user = actor(req);
+  try {
+    const tx = db.transaction(() => {
+      db.prepare(`
+        UPDATE candidate_training SET status = 'moved', moved_from_session_id = ? WHERE candidate_id = ? AND training_session_id = ?
+      `).run(fromSessionId, candidateId, fromSessionId);
+      db.prepare(`
+        INSERT INTO candidate_training (candidate_id, training_session_id, enrolled_at, status, attendance_json, moved_from_session_id)
+        VALUES (?, ?, datetime('now'), 'enrolled', '[]', ?)
+      `).run(candidateId, toSessionId, fromSessionId);
+      recordActivity(user, 'training_moved', 'candidate', candidateId, {
+        name: candidate.name, from_session_id: fromSessionId, to_session_id: toSessionId,
+      });
+    });
+    tx();
+    // Calendar: remove from old event, add to new
+    if (candidate.email) {
+      try {
+        if (from.calendar_event_id) {
+          const remainCount = db.prepare(`
+            SELECT COUNT(*) AS n FROM candidate_training WHERE training_session_id = ? AND status = 'enrolled'
+          `).get(fromSessionId).n;
+          await google.updateAttendees(from.calendar_event_id, {
+            remove: [candidate.email], newTitle: trainingSessionTitle(from.title, remainCount),
+          });
+        }
+        if (to.calendar_event_id) {
+          const newCount = db.prepare(`
+            SELECT COUNT(*) AS n FROM candidate_training WHERE training_session_id = ? AND status = 'enrolled'
+          `).get(toSessionId).n;
+          await google.updateAttendees(to.calendar_event_id, {
+            add: [candidate.email], newTitle: trainingSessionTitle(to.title, newCount),
+          });
+        }
+      } catch (error) {
+        console.error('[onboarding] training move calendar failed:', error.message);
+      }
+    }
+    broadcast({ type: 'refresh' });
+    res.json({ ok: true });
+  } catch (error) {
+    console.error('[onboarding] training move failed:', error.message);
+    res.status(500).json({ error: error.message });
+  }
 });
 
 router.get('/candidates-list', (req, res) => {
