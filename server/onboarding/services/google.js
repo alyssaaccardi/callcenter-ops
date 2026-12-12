@@ -219,6 +219,111 @@ async function updateTrainingEvent(eventId, options) {
   }
 }
 
+// Per-candidate training day events (Day 1 / Day 2) — single-day, unique Meet.
+function buildCandidateTrainingEventShape({ candidate, start, end, dayLabel, trackName, meetLink }) {
+  const name = candidate?.name || 'Candidate';
+  return {
+    summary: cleanTitle([dayLabel, name, trackName]),
+    description: '',
+    start: { dateTime: start.toISOString(), timeZone: TIME_ZONE },
+    end:   { dateTime: end.toISOString(),   timeZone: TIME_ZONE },
+    colorId: TRAINING_COLOR_ID,
+    extendedProperties: {
+      private: {
+        app: 'onboarding',
+        type: dayLabel.toLowerCase().replace(/\s+/g, '_'),
+        candidate_id: String(candidate?.id || ''),
+      },
+    },
+    attendees: [candidate?.email].filter(Boolean).map(email => ({ email })),
+    conferenceData: meetLink ? { entryPoints: [{ entryPointType: 'video', uri: meetLink }] } : undefined,
+  };
+}
+
+async function createCandidateTrainingEvent(options) {
+  if (!isReady()) {
+    return {
+      eventId: `stub_evt_${crypto.randomBytes(8).toString('hex')}`,
+      meetLink: null,
+      stub: true,
+    };
+  }
+  const shape = buildCandidateTrainingEventShape({ ...options, meetLink: undefined });
+  const calendar = calendarClient();
+  try {
+    const { data } = await calendar.events.insert({
+      calendarId: CALENDAR_ID,
+      conferenceDataVersion: 1,
+      sendUpdates: 'all',
+      requestBody: {
+        ...shape,
+        conferenceData: {
+          createRequest: {
+            requestId: crypto.randomUUID(),
+            conferenceSolutionKey: { type: 'hangoutsMeet' },
+          },
+        },
+      },
+    });
+    const meetLink = data.conferenceData?.entryPoints?.find(e => e.entryPointType === 'video')?.uri
+      || data.hangoutLink
+      || null;
+    return { eventId: data.id, meetLink };
+  } catch (error) {
+    throw new Error(describeError(error));
+  }
+}
+
+// QC shift events — one calendar block per shift, no Meet link (on-site hours).
+function buildQcShiftEventShape({ candidate, start, end, shiftIndex, trackName }) {
+  return {
+    summary: cleanTitle([`QC Shift ${shiftIndex + 1}`, candidate?.name, trackName]),
+    description: `QC shift ${shiftIndex + 1} of 5.`,
+    start: { dateTime: start.toISOString(), timeZone: TIME_ZONE },
+    end:   { dateTime: end.toISOString(),   timeZone: TIME_ZONE },
+    colorId: TRAINING_COLOR_ID,
+    extendedProperties: {
+      private: {
+        app: 'onboarding',
+        type: 'qc_shift',
+        candidate_id: String(candidate?.id || ''),
+        shift_index: String(shiftIndex),
+      },
+    },
+    attendees: [candidate?.email].filter(Boolean).map(email => ({ email })),
+  };
+}
+
+async function createQcShiftEvent(options) {
+  if (!isReady()) {
+    return { eventId: `stub_evt_${crypto.randomBytes(8).toString('hex')}`, stub: true };
+  }
+  const shape = buildQcShiftEventShape(options);
+  const calendar = calendarClient();
+  try {
+    const { data } = await calendar.events.insert({
+      calendarId: CALENDAR_ID,
+      sendUpdates: 'all',
+      requestBody: shape,
+    });
+    return { eventId: data.id };
+  } catch (error) {
+    throw new Error(describeError(error));
+  }
+}
+
+async function cancelEvent(eventId) {
+  if (!isReady() || !eventId) return { ok: true };
+  const calendar = calendarClient();
+  try {
+    await calendar.events.delete({ calendarId: CALENDAR_ID, eventId, sendUpdates: 'all' });
+    return { ok: true };
+  } catch (error) {
+    if (error.code === 410 || error.response?.status === 410) return { ok: true, alreadyGone: true };
+    throw new Error(describeError(error));
+  }
+}
+
 async function cancelTrainingEvent(eventId) {
   if (!isReady()) return { ok: true };
   const calendar = calendarClient();
@@ -345,11 +450,16 @@ module.exports = {
   createTrainingEvent,
   updateTrainingEvent,
   cancelTrainingEvent,
+  createCandidateTrainingEvent,
+  createQcShiftEvent,
+  cancelEvent,
   updateAttendees,
   sendEmail,
   checkCalendarAccess,
   buildInterviewEventShape,
   buildTrainingEventShape,
+  buildCandidateTrainingEventShape,
+  buildQcShiftEventShape,
   CALENDAR_ID,
   TIME_ZONE,
   INTERVIEW_COLOR_ID,

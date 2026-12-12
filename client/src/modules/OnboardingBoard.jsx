@@ -13,6 +13,7 @@ import FollowUpModal from './FollowUpModal';
 import SeparationModal from './SeparationModal';
 import StageTriggerEmailModal from './StageTriggerEmailModal';
 import TrainingSessionModal from './TrainingSessionModal';
+import TrainingTransitionModal from './TrainingTransitionModal';
 import OnboardingTraining from './OnboardingTraining';
 import OnboardingHome from './OnboardingHome';
 import { Headset, Home, LayoutGrid, Table as TableIcon } from 'lucide-react';
@@ -51,8 +52,9 @@ const STAGE_COLORS = {
   'Call for Interview': '#2563eb',
   'Interview Set':      '#7c3aed',
   'Interview Passed':   '#059669',
-  'Training Scheduled': '#0891b2',
-  'Training Completed': '#16a34a',
+  'Training Day 1':     '#0891b2',
+  'Training Day 2':     '#0e7490',
+  'Passed Training':    '#16a34a',
   'Hired':              '#15803d',
   'No-Show':            '#d97706',
   'Unresponsive':       '#ca8a04',
@@ -162,6 +164,7 @@ export default function OnboardingBoard() {
   const [stageTriggerTarget, setStageTriggerTarget] = useState(null); // { candidate, triggerKey, headline }
   const [triggers, setTriggers] = useState({});
   const [trainingTarget, setTrainingTarget] = useState(null);
+  const [trainingTransitionTarget, setTrainingTransitionTarget] = useState(null);
   const [envFlags, setEnvFlags] = useState({ jobsEnabled: true });
   const [view, setView] = useState('home');
   const [boardFilter, setBoardFilter] = useState('all');
@@ -267,12 +270,11 @@ export default function OnboardingBoard() {
 
   function triggerForStageChange(fromStage, toStage) {
     if (toStage === 'Rejected') {
-      const postInterviewStages = ['Interview Set', 'Interview Passed', 'Training Scheduled', 'Training Completed'];
+      const postInterviewStages = ['Interview Set', 'Interview Passed', 'Training Day 1', 'Training Day 2', 'Passed Training'];
       return postInterviewStages.includes(fromStage) ? 'stage_rejected_post_interview' : 'stage_rejected_pre_interview';
     }
-    if (toStage === 'No-Show')            return 'stage_no_show';
-    if (toStage === 'Training Scheduled') return 'stage_training_scheduled';
-    if (toStage === 'Hired')              return 'stage_hired';
+    if (toStage === 'No-Show')  return 'stage_no_show';
+    if (toStage === 'Hired')    return 'stage_hired';
     return null;
   }
 
@@ -320,21 +322,34 @@ export default function OnboardingBoard() {
       setRejectionTarget({ candidate });
       return;
     }
-    if (stage === 'Training Scheduled') {
-      setTrainingTarget(candidate);
+    if (stage === 'Training Day 1') {
+      setTrainingTransitionTarget({ candidate, mode: 'day1' });
+      return;
+    }
+    if (stage === 'Training Day 2') {
+      setTrainingTransitionTarget({ candidate, mode: 'day2' });
+      return;
+    }
+    if (stage === 'Passed Training') {
+      setTrainingTransitionTarget({ candidate, mode: 'qc' });
       return;
     }
     const fromStage = candidate.stage;
     try {
       await api.patch(`/api/onboarding/candidates/${candidate.id}/stage`, { stage });
       await loadBoard();
-      // After a successful stage change, fire any stage trigger
       await maybeFireStageTrigger(candidate, fromStage, stage);
     } catch (requestError) {
       const data = requestError.response?.data;
       if (data?.code === 'needs_outcome_modal') { setOutcomeTarget({ candidate, interview: candidate.interview || null }); return; }
       if (data?.code === 'needs_rejection_reason') { setRejectionTarget({ candidate }); return; }
-      if (data?.code === 'needs_interview_passed') { setError('Training can only follow Interview Passed. Record the outcome first.'); return; }
+      if (data?.code === 'needs_training_day1_modal') { setTrainingTransitionTarget({ candidate, mode: 'day1' }); return; }
+      if (data?.code === 'needs_training_day2_modal') { setTrainingTransitionTarget({ candidate, mode: 'day2' }); return; }
+      if (data?.code === 'needs_qc_shifts_modal')     { setTrainingTransitionTarget({ candidate, mode: 'qc'   }); return; }
+      if (data?.code === 'needs_interview_passed')    { setError('Training Day 1 can only follow Interview Passed. Record the outcome first.'); return; }
+      if (data?.code === 'needs_training_day1')       { setError('Training Day 2 can only follow Training Day 1.'); return; }
+      if (data?.code === 'needs_training_day2')       { setError('Passed Training can only follow Training Day 2.'); return; }
+      if (data?.code === 'needs_passed_training')     { setError('Hired can only follow Passed Training.'); return; }
       setError(data?.error || 'Could not move candidate.');
     }
   }
@@ -790,10 +805,20 @@ export default function OnboardingBoard() {
           candidate={trainingTarget}
           onClose={() => setTrainingTarget(null)}
           onEnrolled={async () => {
-            const target = trainingTarget;
             setTrainingTarget(null);
             await loadBoard();
-            await maybeFireStageTrigger(target, target.stage, 'Training Scheduled', 'TRAINING EMAIL');
+          }}
+        />
+      )}
+
+      {trainingTransitionTarget && (
+        <TrainingTransitionModal
+          candidate={trainingTransitionTarget.candidate}
+          mode={trainingTransitionTarget.mode}
+          onClose={() => setTrainingTransitionTarget(null)}
+          onComplete={async () => {
+            setTrainingTransitionTarget(null);
+            await loadBoard();
           }}
         />
       )}

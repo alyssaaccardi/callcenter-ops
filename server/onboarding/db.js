@@ -260,6 +260,34 @@ ensureColumn('candidates', 'separation_notes', 'TEXT');
 ensureColumn('candidates', 'rehire_eligible', 'TEXT');
 ensureColumn('candidates', 'archived_at', 'TEXT');
 ensureColumn('candidates', 'owner_user', 'TEXT');
+ensureColumn('candidates', 'training_day1_at', 'TEXT');
+ensureColumn('candidates', 'training_day2_at', 'TEXT');
+ensureColumn('candidates', 'qc_shifts_json', 'TEXT');
+ensureColumn('candidates', 'training_day1_event_id', 'TEXT');
+ensureColumn('candidates', 'training_day2_event_id', 'TEXT');
+ensureColumn('candidates', 'qc_shift_event_ids_json', 'TEXT');
+
+// One-time stage rename: the old 'Training Scheduled' / 'Training Completed'
+// stages collapse into 'Training Day 1' so the restructured flow has a clean
+// starting point. Existing candidates re-enter Day 1 and progress forward.
+try {
+  const renameTx = db.transaction(() => {
+    const oldStages = ['Training Scheduled', 'Training Completed'];
+    for (const old of oldStages) {
+      const rows = db.prepare('SELECT id FROM candidates WHERE stage = ?').all(old);
+      for (const row of rows) {
+        db.prepare("UPDATE candidates SET stage = 'Training Day 1', updated_at = datetime('now') WHERE id = ?").run(row.id);
+        db.prepare(`
+          INSERT INTO stage_history (candidate_id, from_stage, to_stage, changed_by)
+          VALUES (?, ?, 'Training Day 1', 'system_migration')
+        `).run(row.id, old);
+      }
+    }
+  });
+  renameTx();
+} catch (error) {
+  console.error('[db] training stage migration failed:', error.message);
+}
 
 db.exec('CREATE INDEX IF NOT EXISTS idx_candidates_owner ON candidates(owner_user)');
 db.exec('CREATE INDEX IF NOT EXISTS idx_stage_history_candidate_time ON stage_history(candidate_id, created_at)');
@@ -274,11 +302,31 @@ db.prepare(`INSERT OR IGNORE INTO settings (key, value) VALUES ('stuck_threshold
   'Call for Interview': 3,
   'Interview Set': 2,
   'Interview Passed': 5,
-  'Training Scheduled': 2,
-  'Training Completed': 3,
+  'Training Day 1': 2,
+  'Training Day 2': 2,
+  'Passed Training': 7,
   'No-Show': 14,
   'Unresponsive': 14,
   'Withdrawn': 30,
+}));
+
+// Per-track settings: training links, support phone numbers, staff site URL.
+// Stored as JSON so admins can edit per-track values on the Settings page.
+db.prepare("INSERT OR IGNORE INTO settings (key, value) VALUES ('track_settings_json', ?)").run(JSON.stringify({
+  US: {
+    onboarding_phone: '631-892-2004',
+    helpline_phone:   '631-600-1221',
+    staff_site_url:   'https://www.ringsavvystaff.com',
+    timezone:         'America/New_York',
+    tz_label:         'ET',
+  },
+  TeamB: {
+    onboarding_phone: '',
+    helpline_phone:   '631-600-1221',
+    staff_site_url:   'https://www.ringsavvystaff.com',
+    timezone:         'America/Belize',
+    tz_label:         'Belize time',
+  },
 }));
 
 db.exec(`

@@ -8,6 +8,7 @@ const { db } = require('../db');
 const tokenCrypto = require('./crypto');
 const sync = require('./gmail-sync');
 const { parseMessage } = require('./gmail-parse');
+const templates = require('../templates');
 
 const USERS_FILE = path.join(__dirname, '..', '..', '..', 'users.json');
 
@@ -465,7 +466,23 @@ function buildRawMime({ to, from, subject, body, inReplyTo, references, replyTo 
   return Buffer.from(mime).toString('base64').replace(/\+/g, '-').replace(/\//g, '_').replace(/=+$/, '');
 }
 
+function enforceCredentialGuard(subject, body) {
+  const violations = [
+    ...templates.findCredentialViolations(subject),
+    ...templates.findCredentialViolations(body),
+  ];
+  if (violations.length) {
+    const error = new Error(
+      `Message contains credential-like content (${violations.join(', ')}). ` +
+      'Credentials are never emailed from the Onboarding app — they must be shared another way.',
+    );
+    error.code = 'credential_pattern';
+    throw error;
+  }
+}
+
 async function sendReply({ threadId, to, subject, body, sentByUser, candidateId, templateKey, templateVersion }) {
+  enforceCredentialGuard(subject, body);
   const oauth = getAuthorizedClient();
   const gmail = sync.makeGmailClient(oauth);
 
@@ -531,6 +548,7 @@ async function sendReply({ threadId, to, subject, body, sentByUser, candidateId,
 }
 
 async function sendCompose({ to, subject, body, sentByUser, candidateId, templateKey, templateVersion }) {
+  enforceCredentialGuard(subject, body);
   const oauth = getAuthorizedClient();
   const gmailClient = sync.makeGmailClient(oauth);
   const bodyWithSig = String(body) + buildSignature(sentByUser);

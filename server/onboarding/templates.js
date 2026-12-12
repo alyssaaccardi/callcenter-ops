@@ -17,8 +17,35 @@ const MERGE_FIELDS = [
   'interview_date', 'interview_time', 'duration',
   'meet_link', 'application_link', 'interviewer_name',
   'training_session_name', 'training_dates', 'training_meet_link',
+  'training_day1_date', 'training_day1_time', 'training_day1_link',
+  'training_day2_date', 'training_day2_time', 'training_day2_link',
+  'qc_shifts_table',
+  'onboarding_phone', 'staff_site_url', 'helpline_phone',
+  'brand_signature',
   'sender_name', 'notes',
 ];
+
+// Patterns we refuse to send — credentials never go through email.
+const CREDENTIAL_PATTERNS = [
+  /\bpassword\s*[:=]/i,
+  /\bpass(word)?\s+is\b/i,
+  /\busername\s*[:=]/i,
+  /\blogin\s*(credentials|info)\b/i,
+  /\bcredentials?\s*[:=]/i,
+  /\btemp(orary)?\s+password\b/i,
+  /\bapi[_\-\s]?key\b/i,
+  /\bauth[_\-\s]?token\b/i,
+];
+
+function findCredentialViolations(text) {
+  if (!text) return [];
+  const hits = [];
+  for (const re of CREDENTIAL_PATTERNS) {
+    const m = String(text).match(re);
+    if (m) hits.push(m[0]);
+  }
+  return hits;
+}
 
 const TEMPLATE_KEYS = [
   'application_received',
@@ -33,6 +60,9 @@ const TEMPLATE_KEYS = [
   'reject_interview',
   'training_scheduled',
   'training_reminder_24h',
+  'training_day1',
+  'training_day2',
+  'passed_training',
   'hired_welcome',
   'general_blank',
 ];
@@ -45,6 +75,9 @@ const TRIGGER_DEFAULTS = [
   { trigger_key: 'stage_rejected_post_interview',     template_key: 'reject_interview',        send_mode: 'confirm' },
   { trigger_key: 'stage_no_show',                     template_key: 'no_show_followup',        send_mode: 'confirm' },
   { trigger_key: 'stage_training_scheduled',          template_key: 'training_scheduled',      send_mode: 'confirm' },
+  { trigger_key: 'stage_training_day1',               template_key: 'training_day1',           send_mode: 'confirm' },
+  { trigger_key: 'stage_training_day2',               template_key: 'training_day2',           send_mode: 'confirm' },
+  { trigger_key: 'stage_passed_training',             template_key: 'passed_training',         send_mode: 'confirm' },
   { trigger_key: 'stage_hired',                       template_key: 'hired_welcome',           send_mode: 'confirm' },
   { trigger_key: 'cron_interview_reminder_24h',       template_key: 'interview_reminder_24h',  send_mode: 'auto' },
   { trigger_key: 'cron_interview_reminder_1h',        template_key: 'interview_reminder_1h',   send_mode: 'auto' },
@@ -222,20 +255,69 @@ See you then!
 Answering Legal Recruiting`,
   },
   hired_welcome: {
-    subject: 'Welcome to Answering Legal!',
+    subject: 'Welcome to Ring Savvy | Answering Legal!',
     body:
 `Hi {{first_name}},
 
-Welcome to Answering Legal! We're excited to have you on the team as a {{position}}.
+Welcome to the team! We're excited to have you on board as a {{position}}.
 
-Your training begins {{training_dates}} and the rest of the team will be in touch shortly with next-step details — onboarding paperwork, access to systems, and your first-week schedule.
+Your staff site is here: {{staff_site_url}}
 
-If you have any questions in the meantime, just reply to this email.
+If you ever need the helpline, call {{helpline_phone}}. For anything onboarding-related, we're at {{onboarding_phone}}.
 
 Welcome aboard,
 
-{{sender_name}}
-Answering Legal Recruiting`,
+{{brand_signature}}`,
+  },
+  training_day1: {
+    subject: 'Training Day 1 — {{training_day1_date}}',
+    body:
+`Hi {{first_name}},
+
+Congratulations — you're scheduled for Training Day 1.
+
+When:  {{training_day1_date}} at {{training_day1_time}}
+Where: {{training_day1_link}}
+
+Please plan to be ready a few minutes early.
+Questions? {{onboarding_phone}}
+
+{{brand_signature}}
+
+[STUB — replace with reviewed copy]`,
+  },
+  training_day2: {
+    subject: 'Training Day 2 — {{training_day2_date}}',
+    body:
+`Hi {{first_name}},
+
+During today's training, you were scheduled for Day 2.
+
+When:  {{training_day2_date}} at {{training_day2_time}}
+Where: {{training_day2_link}}
+
+Reach out with any questions: {{onboarding_phone}}
+
+{{brand_signature}}
+
+[STUB — replace with reviewed copy]`,
+  },
+  passed_training: {
+    subject: `You passed training — here are your QC shifts`,
+    body:
+`Hi {{first_name}},
+
+Great job finishing training. Here are your five QC shifts:
+
+{{qc_shifts_table}}
+
+Staff site: {{staff_site_url}}
+Helpline:   {{helpline_phone}}
+Onboarding: {{onboarding_phone}}
+
+{{brand_signature}}
+
+[STUB — replace with reviewed copy]`,
   },
   application_received: {
     subject: 'We got your application — Answering Legal',
@@ -356,6 +438,76 @@ function sqlDateToJs(sqlLike) {
 function fmtDate(d) { return d ? DATE_FMT.format(d) : null; }
 function fmtTime(d) { return d ? `${TIME_FMT.format(d)} ET` : null; }
 
+function getTrackSettings(trackName) {
+  try {
+    const row = db.prepare("SELECT value FROM settings WHERE key = 'track_settings_json'").get();
+    const map = JSON.parse(row?.value || '{}');
+    return map[trackName] || map[String(trackName || '').replace(/\s+/g, '')] || null;
+  } catch (_) { return null; }
+}
+
+// Render a timestamp in a given IANA timezone. For Team B we render Belize time
+// plus an ET companion so recruiting can read either at a glance.
+function fmtDateInTz(d, tz) {
+  if (!d) return null;
+  return new Intl.DateTimeFormat('en-US', {
+    timeZone: tz, weekday: 'long', year: 'numeric', month: 'long', day: 'numeric',
+  }).format(d);
+}
+
+function fmtTimeInTz(d, tz, label) {
+  if (!d) return null;
+  const formatted = new Intl.DateTimeFormat('en-US', {
+    timeZone: tz, hour: 'numeric', minute: '2-digit',
+  }).format(d);
+  return label ? `${formatted} ${label}` : formatted;
+}
+
+function renderDayWithTz(d, trackSettings) {
+  if (!d) return null;
+  const tz = trackSettings?.timezone || 'America/New_York';
+  return fmtDateInTz(d, tz);
+}
+
+function renderTimeWithTz(d, trackSettings) {
+  if (!d) return null;
+  const tz    = trackSettings?.timezone || 'America/New_York';
+  const label = trackSettings?.tz_label || 'ET';
+  const primary = fmtTimeInTz(d, tz, label);
+  // Team B: also show ET for convenience
+  if (tz !== 'America/New_York') {
+    const et = fmtTimeInTz(d, 'America/New_York', 'ET');
+    return `${primary} (${et})`;
+  }
+  return primary;
+}
+
+function renderQcShiftsTable(shifts, trackSettings) {
+  if (!Array.isArray(shifts) || shifts.length === 0) return '';
+  const rows = shifts.map((s, i) => {
+    const start = sqlDateToJs(s.start_at);
+    const end   = sqlDateToJs(s.end_at);
+    return `<tr>
+      <td style="padding:6px 10px;border:1px solid #e5e7eb;">Shift ${i + 1}</td>
+      <td style="padding:6px 10px;border:1px solid #e5e7eb;">${renderDayWithTz(start, trackSettings) || ''}</td>
+      <td style="padding:6px 10px;border:1px solid #e5e7eb;">${renderTimeWithTz(start, trackSettings) || ''} – ${renderTimeWithTz(end, trackSettings) || ''}</td>
+    </tr>`;
+  }).join('');
+  return `<table style="border-collapse:collapse;margin:8px 0;font-size:14px;">
+    <thead><tr>
+      <th style="padding:6px 10px;border:1px solid #e5e7eb;background:#f3f4f6;text-align:left;">#</th>
+      <th style="padding:6px 10px;border:1px solid #e5e7eb;background:#f3f4f6;text-align:left;">Date</th>
+      <th style="padding:6px 10px;border:1px solid #e5e7eb;background:#f3f4f6;text-align:left;">Time</th>
+    </tr></thead>
+    <tbody>${rows}</tbody>
+  </table>`;
+}
+
+function buildBrandSignature(senderName) {
+  const name = senderName || 'Answering Legal Recruiting';
+  return `${name}\nRing Savvy Inc. | Answering Legal`;
+}
+
 function buildMergeContext({
   candidate,
   interview,
@@ -363,8 +515,12 @@ function buildMergeContext({
   sender,            // { name, email }
   applicationBaseUrl,
   extraNotes,
+  trainingDay,       // { label: 'Training Day 1' | 'Training Day 2', date: Date, link: string }
+  qcShifts,          // [{ start_at, end_at }, ...]
 } = {}) {
   const ctx = {};
+  const trackSettings = candidate ? getTrackSettings(candidate.track) : null;
+
   if (candidate) {
     ctx.first_name = firstName(candidate.name);
     ctx.last_name  = lastName(candidate.name);
@@ -393,7 +549,42 @@ function buildMergeContext({
     }
     ctx.training_meet_link = training.meet_link || null;
   }
+
+  // Candidate-level Day 1/2 fields: populated when scheduling either day or
+  // re-rendering a stage transition template for a candidate who already has
+  // dates stored on their record.
+  const day1At = trainingDay?.day === 1 ? trainingDay.date : sqlDateToJs(candidate?.training_day1_at);
+  const day2At = trainingDay?.day === 2 ? trainingDay.date : sqlDateToJs(candidate?.training_day2_at);
+  if (day1At) {
+    ctx.training_day1_date = renderDayWithTz(day1At, trackSettings);
+    ctx.training_day1_time = renderTimeWithTz(day1At, trackSettings);
+  }
+  if (day2At) {
+    ctx.training_day2_date = renderDayWithTz(day2At, trackSettings);
+    ctx.training_day2_time = renderTimeWithTz(day2At, trackSettings);
+  }
+  // Meet link gets set per-event at schedule time via trainingDay.link
+  if (trainingDay?.link) {
+    if (trainingDay.day === 1) ctx.training_day1_link = trainingDay.link;
+    if (trainingDay.day === 2) ctx.training_day2_link = trainingDay.link;
+  }
+
+  // QC shifts table — only rendered if the stage transition modal supplied
+  // them or the candidate has qc_shifts_json on record.
+  const effectiveShifts = qcShifts || (() => {
+    try { return JSON.parse(candidate?.qc_shifts_json || '[]'); } catch { return []; }
+  })();
+  if (effectiveShifts.length) {
+    ctx.qc_shifts_table = renderQcShiftsTable(effectiveShifts, trackSettings);
+  }
+
+  // Track-scoped support info
+  ctx.onboarding_phone = trackSettings?.onboarding_phone || 'reply to this email';
+  ctx.staff_site_url   = trackSettings?.staff_site_url   || 'https://www.ringsavvystaff.com';
+  ctx.helpline_phone   = trackSettings?.helpline_phone   || '631-600-1221';
+
   ctx.sender_name = sender?.name || sender?.email || 'Answering Legal Recruiting';
+  ctx.brand_signature = buildBrandSignature(ctx.sender_name);
   ctx.notes = extraNotes || '';
   return ctx;
 }
@@ -414,6 +605,17 @@ function sampleMergeContext() {
     training_session_name: 'US Telephone Operator Week 1',
     training_dates: 'January 6–10, 2027 (9:00 AM–12:00 PM ET)',
     training_meet_link: 'https://meet.google.com/xyz-trnng-01',
+    training_day1_date: 'Monday, January 6, 2027',
+    training_day1_time: '9:00 AM ET',
+    training_day1_link: 'https://meet.google.com/day1-sample',
+    training_day2_date: 'Tuesday, January 7, 2027',
+    training_day2_time: '9:00 AM ET',
+    training_day2_link: 'https://meet.google.com/day2-sample',
+    qc_shifts_table: '<table><tbody><tr><td>Shift 1</td><td>Jan 10</td><td>9:00 AM – 1:00 PM ET</td></tr></tbody></table>',
+    onboarding_phone: '631-892-2004',
+    staff_site_url: 'https://www.ringsavvystaff.com',
+    helpline_phone: '631-600-1221',
+    brand_signature: 'Alyssa Accardi\nRing Savvy Inc. | Answering Legal',
     sender_name: 'Alyssa Accardi',
     notes: 'This is sample preview content — your merge fields will be filled from the real candidate at send time.',
   };
@@ -446,6 +648,20 @@ function getTemplateById(id) {
 function updateTemplate(id, { subject, body, body_html, name, active }, user) {
   const existing = getTemplateById(id);
   if (!existing) throw new Error('Template not found');
+  // Credentials never belong in templates — reject before touching history.
+  const violations = [
+    ...findCredentialViolations(subject),
+    ...findCredentialViolations(body),
+    ...findCredentialViolations(body_html),
+  ];
+  if (violations.length) {
+    const error = new Error(
+      `Template contains credential-like content (${violations.join(', ')}). ` +
+      'Passwords, usernames, and API keys are never emailed from this system.',
+    );
+    error.code = 'credential_pattern';
+    throw error;
+  }
   // Save current to history before overwriting
   db.prepare(`
     INSERT INTO email_template_versions (template_id, version, subject, body, body_html, updated_by)
@@ -541,9 +757,16 @@ module.exports = {
   buildMergeContext,
   sampleMergeContext,
   findMissingPlaceholders,
+  findCredentialViolations,
+  getTrackSettings,
+  renderDayWithTz,
+  renderTimeWithTz,
+  renderQcShiftsTable,
+  buildBrandSignature,
   MERGE_FIELDS,
   TEMPLATE_KEYS,
   TRIGGER_DEFAULTS,
+  CREDENTIAL_PATTERNS,
   // Preserved for backward-compat with old interview_set callers
   INTERVIEW_SET_TEMPLATE: DEFAULT_TEMPLATES.interview_invite,
   buildInterviewMerge: (opts) => buildMergeContext({ ...opts, sender: { name: opts.interviewer?.name } }),
