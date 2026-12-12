@@ -2,12 +2,14 @@ import { useCallback, useEffect, useMemo, useRef, useState } from 'react';
 import {
   Mail, Search, Save, RotateCcw, Send, Eye, History, AlertTriangle,
   CheckCircle2, Settings as SettingsIcon, Zap, FileText, ShieldCheck, UserCog,
+  SlidersHorizontal,
 } from 'lucide-react';
 import api from '../api';
 import { useAuth } from '../context/AuthContext';
 import OnboardingForms from './OnboardingForms';
 import OnboardingPreflight from './OnboardingPreflight';
 import OnboardingRoleGrants from './OnboardingRoleGrants';
+import TrackSettingsPanel from './TrackSettingsPanel';
 
 const TRACK_LABELS = { all: 'All tracks', US: 'US', TeamB: 'TeamB' };
 const SEND_MODES = ['auto', 'confirm', 'off'];
@@ -253,6 +255,13 @@ export default function OnboardingTemplates() {
         </button>
         <button
           type="button"
+          className={view === 'tracks' ? 'is-active' : ''}
+          onClick={() => setView('tracks')}
+        >
+          <SlidersHorizontal size={13} /> Per-track
+        </button>
+        <button
+          type="button"
           className={view === 'users' ? 'is-active' : ''}
           onClick={() => setView('users')}
         >
@@ -262,6 +271,7 @@ export default function OnboardingTemplates() {
 
       {view === 'forms' && <OnboardingForms />}
       {view === 'preflight' && <OnboardingPreflight />}
+      {view === 'tracks' && <TrackSettingsPanel />}
       {view === 'users' && <OnboardingRoleGrants />}
 
       {error && (

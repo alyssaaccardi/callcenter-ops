@@ -585,6 +585,70 @@ router.patch('/system/retention', requireSuperAdmin, (req, res) => {
   res.json({ ok: true, retention_months: months });
 });
 
+// Per-track onboarding settings (phone numbers, staff site URL, timezone).
+// Lives as a single JSON blob keyed by track name. US-only today — Team B
+// has a dormant placeholder in the seeded value but nothing reads it yet.
+router.get('/system/track-settings', (req, res) => {
+  const row = db.prepare("SELECT value FROM settings WHERE key = 'track_settings_json'").get();
+  let value = {};
+  try { value = JSON.parse(row?.value || '{}'); } catch (_) {}
+  res.json({ tracks: value });
+});
+
+const TRACK_SETTING_FIELDS = {
+  onboarding_phone: { max: 32,  label: 'Onboarding phone' },
+  helpline_phone:   { max: 32,  label: 'Helpline phone' },
+  staff_site_url:   { max: 256, label: 'Staff site URL' },
+  timezone:         { max: 64,  label: 'IANA timezone' },
+  tz_label:         { max: 16,  label: 'Timezone label' },
+};
+
+router.patch('/system/track-settings/:track', requireSuperAdmin, (req, res) => {
+  const track = String(req.params.track || '').trim();
+  if (!track) return res.status(400).json({ error: 'Track name required' });
+
+  const row = db.prepare("SELECT value FROM settings WHERE key = 'track_settings_json'").get();
+  let current = {};
+  try { current = JSON.parse(row?.value || '{}'); } catch (_) {}
+  const existing = current[track] || {};
+
+  const patch = {};
+  const errors = [];
+  for (const [field, meta] of Object.entries(TRACK_SETTING_FIELDS)) {
+    if (!(field in (req.body || {}))) continue;
+    const raw = req.body[field];
+    if (raw == null || raw === '') {
+      patch[field] = '';
+      continue;
+    }
+    const value = String(raw).trim();
+    if (value.length > meta.max) {
+      errors.push(`${meta.label} is too long (max ${meta.max}).`);
+      continue;
+    }
+    if (field === 'staff_site_url' && !/^https?:\/\//.test(value)) {
+      errors.push('Staff site URL must start with http:// or https://');
+      continue;
+    }
+    if (field === 'timezone') {
+      try { new Intl.DateTimeFormat('en-US', { timeZone: value }).format(new Date()); }
+      catch (_) { errors.push(`"${value}" is not a valid IANA timezone.`); continue; }
+    }
+    patch[field] = value;
+  }
+  if (errors.length) return res.status(400).json({ error: errors.join(' ') });
+
+  const merged = { ...existing, ...patch };
+  current[track] = merged;
+  db.prepare("UPDATE settings SET value = ?, updated_at = datetime('now') WHERE key = 'track_settings_json'")
+    .run(JSON.stringify(current));
+  recordActivity(actor(req), 'track_settings_updated', 'onboarding', `settings:${track}`, {
+    track,
+    changed_fields: Object.keys(patch),
+  });
+  res.json({ ok: true, track, settings: merged });
+});
+
 router.get('/people/export.csv', (req, res) => {
   if (!isSuperAdmin(req)) return res.status(403).send('Super admin required');
   const filters = {
