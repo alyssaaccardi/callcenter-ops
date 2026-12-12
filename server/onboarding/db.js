@@ -422,6 +422,11 @@ CREATE INDEX IF NOT EXISTS idx_backups_log_started ON backups_log(started_at);
 CREATE INDEX IF NOT EXISTS idx_candidates_lifecycle ON candidates(lifecycle_status);
 CREATE INDEX IF NOT EXISTS idx_candidates_archived ON candidates(archived_at);
 `);
+// Integrity + off-droplet columns added after the initial schema.
+ensureColumn('backups_log', 'sha256',         'TEXT');
+ensureColumn('backups_log', 'local_path',     'TEXT');
+ensureColumn('backups_log', 'email_sent_to',  'TEXT');
+ensureColumn('backups_log', 'email_message_id','TEXT');
 
 // Seed the retention-months setting as disabled (0). User confirms policy
 // before anyone runs the archiver.

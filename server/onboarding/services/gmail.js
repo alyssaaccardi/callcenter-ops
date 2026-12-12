@@ -599,6 +599,43 @@ async function sendCompose({ to, subject, body, html, plainBody, sentByUser, can
   return { messageId: data.id, threadId: data.threadId, replyTo };
 }
 
+// Minimal multipart/mixed sender used by the nightly backup flow. Attaches
+// an arbitrary binary buffer under a stable filename; recipients' Gmail
+// filters can route it into a Backups label out of the inbox.
+async function sendWithAttachment({ to, subject, text, attachment }) {
+  if (!to) throw new Error('to required');
+  if (!attachment?.filename || !attachment?.buffer) throw new Error('attachment.filename + buffer required');
+  const oauth = getAuthorizedClient();
+  const gmailClient = sync.makeGmailClient(oauth);
+  const boundary = '----=_Part_' + crypto.randomBytes(8).toString('hex');
+  const mime = [
+    `From: ${SHARED_MAILBOX}`,
+    `To: ${to}`,
+    `Subject: ${subject}`,
+    'MIME-Version: 1.0',
+    `Content-Type: multipart/mixed; boundary="${boundary}"`,
+    '',
+    `--${boundary}`,
+    'Content-Type: text/plain; charset="UTF-8"',
+    'Content-Transfer-Encoding: 7bit',
+    '',
+    text || '',
+    '',
+    `--${boundary}`,
+    `Content-Type: ${attachment.contentType || 'application/octet-stream'}; name="${attachment.filename}"`,
+    'Content-Transfer-Encoding: base64',
+    `Content-Disposition: attachment; filename="${attachment.filename}"`,
+    '',
+    attachment.buffer.toString('base64').replace(/(.{76})/g, '$1\r\n'),
+    '',
+    `--${boundary}--`,
+    '',
+  ].join('\r\n');
+  const raw = Buffer.from(mime).toString('base64').replace(/\+/g, '-').replace(/\//g, '_').replace(/=+$/, '');
+  const { data } = await gmailClient.users.messages.send({ userId: 'me', requestBody: { raw } });
+  return { messageId: data.id };
+}
+
 async function archiveThread(threadId) {
   const oauth = getAuthorizedClient();
   const gmail = sync.makeGmailClient(oauth);
@@ -650,6 +687,7 @@ module.exports = {
   getAttachment,
   sendReply,
   sendCompose,
+  sendWithAttachment,
   archiveThread,
   markRead,
   markUnread,

@@ -8,10 +8,25 @@
 const fs = require('fs');
 const path = require('path');
 const os = require('os');
+const crypto = require('crypto');
 const { db, DB_PATH } = require('../db');
 const { S3Client, PutObjectCommand, ListObjectsV2Command, DeleteObjectCommand } = require('@aws-sdk/client-s3');
 const notifications = require('./notifications');
 let gmailModule = null;
+
+// Who should receive the daily backup email + the failure alerts. Comma-
+// separated list. Defaults to the Google OAuth admin emails from GOOGLE_ADMIN_EMAILS
+// if unset so we fall back to something sensible out of the box.
+function backupRecipients() {
+  const raw = process.env.ONBOARDING_BACKUP_EMAIL_TO
+    || process.env.GOOGLE_ADMIN_EMAILS
+    || '';
+  return raw.split(',').map(s => s.trim()).filter(Boolean);
+}
+
+function sha256File(buffer) {
+  return crypto.createHash('sha256').update(buffer).digest('hex');
+}
 
 // Local destination — survives app restarts, lives alongside /opt/ccops.
 // Override with ONBOARDING_LOCAL_BACKUP_DIR if the droplet filesystem layout
@@ -122,9 +137,10 @@ async function runOnce() {
   }
 
   const localPrune = pruneLocal();
+  const sha256 = sha256File(buffer);
+  const localPath = path.join(LOCAL_DIR, filename);
 
-  // Step 2: Best-effort S3 upload. If the IAM key can't write, we still
-  // report the overall run as OK because the local copy is safe.
+  // Step 2: Best-effort S3 upload. Reports as OK regardless.
   let s3Result = { attempted: false };
   if (isS3Configured()) {
     s3Result.attempted = true;
@@ -145,23 +161,77 @@ async function runOnce() {
     }
   }
 
+  // Step 3: Email a copy to the backup recipients. Second line of defence
+  // against the droplet going away. Gmail's 25MB cap easily fits the DB.
+  // Suppressed by ONBOARDING_BACKUP_EMAIL_DISABLED=1 for noisy environments.
+  let emailResult = { attempted: false };
+  const recipients = backupRecipients();
+  if (recipients.length && process.env.ONBOARDING_BACKUP_EMAIL_DISABLED !== '1' && gmailModule?.sendWithAttachment) {
+    emailResult.attempted = true;
+    emailResult.to = recipients.join(', ');
+    try {
+      const sent = await gmailModule.sendWithAttachment({
+        to: recipients.join(', '),
+        subject: `[Onboarding backup] ${filename} · ${(buffer.length / 1024 / 1024).toFixed(2)} MB`,
+        text: [
+          `Automated nightly backup of the Onboarding database.`,
+          ``,
+          `File:      ${filename}`,
+          `Size:      ${buffer.length} bytes`,
+          `SHA-256:   ${sha256}`,
+          `Snapshot:  ${new Date().toISOString()}`,
+          `Droplet:   ${LOCAL_DIR}/${filename}`,
+          ``,
+          `Verify integrity after download:`,
+          `  sha256sum ${filename}   # must match the SHA-256 above`,
+          ``,
+          `To restore: stop ccops, replace /opt/ccops/onboarding.db with this file, start ccops.`,
+        ].join('\n'),
+        attachment: {
+          filename,
+          contentType: 'application/x-sqlite3',
+          buffer,
+        },
+      });
+      emailResult.ok = true;
+      emailResult.messageId = sent.messageId;
+    } catch (error) {
+      emailResult.ok = false;
+      emailResult.error = error.message || String(error);
+      console.warn(`[backup] email backup failed (${emailResult.error}); local copy OK`);
+    }
+  }
+
+  const summaryError = [];
+  if (s3Result.attempted && !s3Result.ok)       summaryError.push(`S3: ${s3Result.error}`);
+  if (emailResult.attempted && !emailResult.ok) summaryError.push(`email: ${emailResult.error}`);
+
   db.prepare(`
     UPDATE backups_log
-    SET finished_at = datetime('now'), status = 'ok', s3_key = ?, size_bytes = ?,
+    SET finished_at = datetime('now'), status = 'ok',
+        s3_key = ?, size_bytes = ?,
+        sha256 = ?, local_path = ?,
+        email_sent_to = ?, email_message_id = ?,
         error = ?
     WHERE id = ?
   `).run(
     s3Result.key || null,
     buffer.length,
-    s3Result.attempted && !s3Result.ok ? `S3 upload failed (local OK): ${s3Result.error}` : null,
+    sha256,
+    localPath,
+    emailResult.ok ? emailResult.to : null,
+    emailResult.messageId || null,
+    summaryError.length ? summaryError.join(' · ') : null,
     logId,
   );
-  console.log(`[backup] ok: local=${LOCAL_DIR}/${filename} (${buffer.length} bytes, local-kept ${localPrune.kept}, local-pruned ${localPrune.deleted}, s3=${s3Result.ok ? 'ok' : s3Result.attempted ? 'denied' : 'disabled'})`);
+  console.log(`[backup] ok: local=${localPath} sha256=${sha256.slice(0, 12)}… kept=${localPrune.kept} pruned=${localPrune.deleted} s3=${s3Result.ok ? 'ok' : s3Result.attempted ? 'denied' : 'disabled'} email=${emailResult.ok ? recipients.length + ' recipients' : emailResult.attempted ? 'failed' : 'disabled'}`);
   return {
     ok: true,
     size: buffer.length,
+    sha256,
     local: { kept: localPrune.kept, pruned: localPrune.deleted, dir: LOCAL_DIR, filename },
     s3: s3Result,
+    email: emailResult,
   };
 }
 
