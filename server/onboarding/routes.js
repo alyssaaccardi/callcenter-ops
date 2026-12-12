@@ -571,7 +571,7 @@ router.post('/candidates', (req, res) => {
       INSERT INTO candidates
         (track_id, position_id, name, email, phone, application_token)
       VALUES (?, ?, ?, ?, ?, ?)
-    `).run(track.id, position.id, candidateName, email.trim(), phone.trim(), crypto.randomUUID());
+    `).run(track.id, position.id, candidateName, email.trim(), phone.trim(), crypto.randomBytes(32).toString('base64url'));
 
     db.prepare(`
       INSERT INTO stage_history (candidate_id, from_stage, to_stage, changed_by)
@@ -1862,7 +1862,7 @@ router.post('/inbox/threads/:id/create-candidate', async (req, res) => {
         track.id, position.id, candidateName,
         String(email || '').trim().toLowerCase(),
         String(phone || '').trim(),
-        crypto.randomUUID(),
+        crypto.randomBytes(32).toString('base64url'),
       );
       db.prepare(`
         INSERT INTO stage_history (candidate_id, from_stage, to_stage, changed_by)
