@@ -24,7 +24,7 @@ function env(name, fallback) {
   return v && v.trim() ? v.trim() : fallback;
 }
 
-function logoUrl()        { return env('ONBOARDING_LOGO_URL',        'https://ringsavvystaff.com/assets/seal.png'); }
+function logoUrl()        { return env('ONBOARDING_LOGO_URL',        'https://ops.answeringlegal.com/assets/onboarding-logo.png'); }
 function companyAddress() { return env('ONBOARDING_COMPANY_ADDRESS', '701 Northpoint Pkwy Ste. 322, West Palm Beach, FL 33407'); }
 
 function esc(s) {
@@ -39,8 +39,8 @@ function header() {
   return `
     <mj-section background-color="${COLORS.white}" padding="22px 24px">
       <mj-column vertical-align="middle">
-        <mj-image src="${logoUrl()}" alt="Ring Savvy · Answering Legal"
-          width="140px" height="64px" align="left" padding="0" />
+        <mj-image src="${logoUrl()}" alt="Ring Savvy, Inc. · Answering Legal"
+          width="72px" height="72px" align="left" padding="0" />
       </mj-column>
       <mj-column vertical-align="middle">
         <mj-text align="right" font-family="${FONT_STACK}" font-size="11px"
