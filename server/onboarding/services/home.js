@@ -75,9 +75,9 @@ function getAlerts({ trackId } = {}) {
   if (lastBackup && lastBackup.status === 'failed') {
     alerts.push({ kind: 'err', key: 'backup_failed', title: 'Nightly backup failed',
       detail: lastBackup.error || 'Local snapshot did not complete.' });
-  } else if (lastBackup && lastBackup.status === 'ok' && lastBackup.error) {
-    // Local succeeded, off-site (S3) failed. Informational, not red.
-    alerts.push({ kind: 'warn', key: 'backup_offsite_failed', title: 'Off-site backup disabled',
+  } else if (lastBackup && lastBackup.status === 'ok' && lastBackup.error?.startsWith('email:')) {
+    // Local snapshot succeeded, off-droplet email copy failed.
+    alerts.push({ kind: 'warn', key: 'backup_email_failed', title: 'Backup email copy failed',
       detail: lastBackup.error });
   }
 

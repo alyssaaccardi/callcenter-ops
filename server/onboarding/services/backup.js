@@ -10,7 +10,6 @@ const path = require('path');
 const os = require('os');
 const crypto = require('crypto');
 const { db, DB_PATH } = require('../db');
-const { S3Client, PutObjectCommand, ListObjectsV2Command, DeleteObjectCommand } = require('@aws-sdk/client-s3');
 const notifications = require('./notifications');
 let gmailModule = null;
 
@@ -34,26 +33,14 @@ function sha256File(buffer) {
 const LOCAL_DIR = process.env.ONBOARDING_LOCAL_BACKUP_DIR
   || path.join(path.dirname(DB_PATH), 'backups', 'onboarding');
 
-const BUCKET   = process.env.ONBOARDING_S3_BUCKET || process.env.IDRIVE_E2_BUCKET || '';
-const ENDPOINT = process.env.IDRIVE_E2_ENDPOINT || '';
-const REGION   = process.env.IDRIVE_E2_REGION || 'us-east-1';
-const ACCESS   = process.env.IDRIVE_E2_ACCESS_KEY_ID || '';
-const SECRET   = process.env.IDRIVE_E2_SECRET_ACCESS_KEY || '';
-const ROOT     = (process.env.ONBOARDING_S3_ROOT_PREFIX || 'onboarding/').replace(/\/?$/, '/');
-const PREFIX   = `${ROOT}backups/`;
 const RETAIN   = 30;
 const INTERVAL_MS = 24 * 60 * 60 * 1000;
 
-let s3Client = null;
 let timer = null;
 
 // Local rotation is always configured — the only prerequisite is a writable
 // LOCAL_DIR, created on demand in runOnce().
 function isConfigured() { return true; }
-
-function isS3Configured() {
-  return Boolean(ENDPOINT && BUCKET && ACCESS && SECRET);
-}
 
 function pruneLocal() {
   try {
@@ -74,34 +61,10 @@ function pruneLocal() {
   }
 }
 
-function getClient() {
-  if (!s3Client) {
-    s3Client = new S3Client({
-      endpoint: ENDPOINT,
-      region: REGION,
-      credentials: { accessKeyId: ACCESS, secretAccessKey: SECRET },
-      forcePathStyle: true,
-    });
-  }
-  return s3Client;
-}
-
-async function pruneOld() {
-  const client = getClient();
-  const list = await client.send(new ListObjectsV2Command({ Bucket: BUCKET, Prefix: PREFIX }));
-  const items = (list.Contents || [])
-    .filter(obj => obj.Key && obj.Key.endsWith('.db'))
-    .sort((a, b) => (b.LastModified?.getTime() || 0) - (a.LastModified?.getTime() || 0));
-  const toDelete = items.slice(RETAIN);
-  for (const obj of toDelete) {
-    try {
-      await client.send(new DeleteObjectCommand({ Bucket: BUCKET, Key: obj.Key }));
-    } catch (error) {
-      console.error('[backup] prune delete failed:', obj.Key, error.message);
-    }
-  }
-  return { kept: Math.min(items.length, RETAIN), deleted: toDelete.length };
-}
+// S3 target removed — the only key we had access to was for a sibling app's
+// bucket (livekit-recordings) and the account had no onboarding bucket to
+// migrate to. If an off-site S3 is desired later, create a dedicated bucket
+// + IAM key and wire it back in here. Backup off-site now rides on Gmail.
 
 async function runOnce() {
   const row = db.prepare(`INSERT INTO backups_log (status) VALUES ('running') RETURNING id`).get();
@@ -140,28 +103,7 @@ async function runOnce() {
   const sha256 = sha256File(buffer);
   const localPath = path.join(LOCAL_DIR, filename);
 
-  // Step 2: Best-effort S3 upload. Reports as OK regardless.
-  let s3Result = { attempted: false };
-  if (isS3Configured()) {
-    s3Result.attempted = true;
-    try {
-      const client = getClient();
-      const key = `${PREFIX}${filename}`;
-      await client.send(new PutObjectCommand({
-        Bucket: BUCKET, Key: key, Body: buffer,
-        ContentType: 'application/x-sqlite3',
-      }));
-      s3Result.ok = true;
-      s3Result.key = key;
-      try { await pruneOld(); } catch (_) {}
-    } catch (error) {
-      s3Result.ok = false;
-      s3Result.error = error.message || String(error);
-      console.warn(`[backup] S3 upload skipped (${s3Result.error}); local copy OK`);
-    }
-  }
-
-  // Step 3: Email a copy to the backup recipients. Second line of defence
+  // Step 2: Email a copy to the backup recipients. Second line of defence
   // against the droplet going away. Gmail's 25MB cap easily fits the DB.
   // Suppressed by ONBOARDING_BACKUP_EMAIL_DISABLED=1 for noisy environments.
   let emailResult = { attempted: false };
@@ -202,35 +144,31 @@ async function runOnce() {
     }
   }
 
-  const summaryError = [];
-  if (s3Result.attempted && !s3Result.ok)       summaryError.push(`S3: ${s3Result.error}`);
-  if (emailResult.attempted && !emailResult.ok) summaryError.push(`email: ${emailResult.error}`);
+  const summaryError = emailResult.attempted && !emailResult.ok ? `email: ${emailResult.error}` : null;
 
   db.prepare(`
     UPDATE backups_log
     SET finished_at = datetime('now'), status = 'ok',
-        s3_key = ?, size_bytes = ?,
+        s3_key = NULL, size_bytes = ?,
         sha256 = ?, local_path = ?,
         email_sent_to = ?, email_message_id = ?,
         error = ?
     WHERE id = ?
   `).run(
-    s3Result.key || null,
     buffer.length,
     sha256,
     localPath,
     emailResult.ok ? emailResult.to : null,
     emailResult.messageId || null,
-    summaryError.length ? summaryError.join(' · ') : null,
+    summaryError,
     logId,
   );
-  console.log(`[backup] ok: local=${localPath} sha256=${sha256.slice(0, 12)}… kept=${localPrune.kept} pruned=${localPrune.deleted} s3=${s3Result.ok ? 'ok' : s3Result.attempted ? 'denied' : 'disabled'} email=${emailResult.ok ? recipients.length + ' recipients' : emailResult.attempted ? 'failed' : 'disabled'}`);
+  console.log(`[backup] ok: local=${localPath} sha256=${sha256.slice(0, 12)}… kept=${localPrune.kept} pruned=${localPrune.deleted} email=${emailResult.ok ? recipients.length + ' recipients' : emailResult.attempted ? 'failed' : 'disabled'}`);
   return {
     ok: true,
     size: buffer.length,
     sha256,
     local: { kept: localPrune.kept, pruned: localPrune.deleted, dir: LOCAL_DIR, filename },
-    s3: s3Result,
     email: emailResult,
   };
 }
