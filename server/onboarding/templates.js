@@ -74,7 +74,10 @@ const TRIGGER_DEFAULTS = [
   { trigger_key: 'stage_rejected_pre_interview',      template_key: 'reject_resume',           send_mode: 'confirm' },
   { trigger_key: 'stage_rejected_post_interview',     template_key: 'reject_interview',        send_mode: 'confirm' },
   { trigger_key: 'stage_no_show',                     template_key: 'no_show_followup',        send_mode: 'confirm' },
-  { trigger_key: 'stage_training_scheduled',          template_key: 'training_scheduled',      send_mode: 'confirm' },
+  // Training day stages: the stage-transition commit endpoints always send
+  // via the MJML composer directly (not via trigger-preview/send-trigger),
+  // so these triggers are informational only. send_mode is kept at 'confirm'
+  // so admins know code-managed templates are the source of truth.
   { trigger_key: 'stage_training_day1',               template_key: 'training_day1',           send_mode: 'confirm' },
   { trigger_key: 'stage_training_day2',               template_key: 'training_day2',           send_mode: 'confirm' },
   { trigger_key: 'stage_passed_training',             template_key: 'passed_training',         send_mode: 'confirm' },
@@ -82,9 +85,18 @@ const TRIGGER_DEFAULTS = [
   { trigger_key: 'cron_interview_reminder_24h',       template_key: 'interview_reminder_24h',  send_mode: 'auto' },
   { trigger_key: 'cron_interview_reminder_1h',        template_key: 'interview_reminder_1h',   send_mode: 'auto' },
   { trigger_key: 'cron_application_nudge',            template_key: 'application_nudge',       send_mode: 'auto' },
-  { trigger_key: 'cron_training_reminder_24h',        template_key: 'training_reminder_24h',   send_mode: 'auto' },
   { trigger_key: 'manual_tried_to_reach',             template_key: 'tried_to_reach',          send_mode: 'confirm' },
 ];
+
+// Templates rendered by the MJML composer rather than flat-text in the DB.
+// The admin UI should mark these read-only and show a preview button instead
+// of an edit form.
+const COMPOSER_MANAGED_KEYS = new Set([
+  'interview_invite',
+  'training_day1',
+  'training_day2',
+  'passed_training',
+]);
 
 const DEFAULT_TEMPLATES = {
   interview_invite: {
@@ -345,6 +357,13 @@ Answering Legal Recruiting`,
 
 // ─── Seed on module load ────────────────────────────────────────────────────
 
+// Triggers that referenced now-deleted stages. Removed at startup so admins
+// don't see dead options in Settings → Triggers.
+const DEAD_TRIGGER_KEYS = [
+  'stage_training_scheduled',
+  'cron_training_reminder_24h',
+];
+
 function seedDefaults(user = 'system') {
   for (const [key, def] of Object.entries(DEFAULT_TEMPLATES)) {
     // Each default lives under track='all', position='all'
@@ -360,6 +379,10 @@ function seedDefaults(user = 'system') {
         (trigger_key, template_key, send_mode, delay_minutes, updated_by)
       VALUES (?, ?, ?, 0, 'system')
     `).run(t.trigger_key, t.template_key, t.send_mode);
+  }
+  // Purge triggers that referenced deleted stages
+  for (const key of DEAD_TRIGGER_KEYS) {
+    db.prepare('DELETE FROM template_triggers WHERE trigger_key = ?').run(key);
   }
 }
 
@@ -766,6 +789,7 @@ module.exports = {
   MERGE_FIELDS,
   TEMPLATE_KEYS,
   TRIGGER_DEFAULTS,
+  COMPOSER_MANAGED_KEYS,
   CREDENTIAL_PATTERNS,
   // Preserved for backward-compat with old interview_set callers
   INTERVIEW_SET_TEMPLATE: DEFAULT_TEMPLATES.interview_invite,

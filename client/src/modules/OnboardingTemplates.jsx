@@ -2,7 +2,7 @@ import { useCallback, useEffect, useMemo, useRef, useState } from 'react';
 import {
   Mail, Search, Save, RotateCcw, Send, Eye, History, AlertTriangle,
   CheckCircle2, Settings as SettingsIcon, Zap, FileText, ShieldCheck, UserCog,
-  SlidersHorizontal,
+  SlidersHorizontal, Lock,
 } from 'lucide-react';
 import api from '../api';
 import { useAuth } from '../context/AuthContext';
@@ -12,7 +12,7 @@ import OnboardingRoleGrants from './OnboardingRoleGrants';
 import TrackSettingsPanel from './TrackSettingsPanel';
 import PipelineStagesPanel from './PipelineStagesPanel';
 
-const TRACK_LABELS = { all: 'All tracks', US: 'US', TeamB: 'TeamB' };
+const TRACK_LABELS = { all: 'All tracks', US: 'US' };
 const SEND_MODES = ['auto', 'confirm', 'off'];
 
 const TRIGGER_LABELS = {
@@ -169,9 +169,20 @@ export default function OnboardingTemplates() {
 
   async function onSendTest() {
     if (!selectedId) return;
+    const tmpl = templates.find(t => t.id === selectedId);
     try {
-      const { data } = await api.post(`/api/onboarding/templates/${selectedId}/send-test`);
-      setToast({ kind: 'ok', msg: `Test sent to ${data.to}` });
+      // Composer-managed templates render via the MJML pipeline; fire the
+      // composer endpoint so the test matches production exactly.
+      if (tmpl?.composer_managed) {
+        const { data } = await api.post('/api/onboarding/email-test-send', {
+          key: tmpl.key,
+          to:  user?.email,
+        });
+        setToast({ kind: 'ok', msg: `Composer test sent to ${data.to}` });
+      } else {
+        const { data } = await api.post(`/api/onboarding/templates/${selectedId}/send-test`);
+        setToast({ kind: 'ok', msg: `Test sent to ${data.to}` });
+      }
       setTimeout(() => setToast(null), 2500);
     } catch (requestError) {
       setError(requestError.response?.data?.error || 'Send test failed.');
@@ -305,7 +316,6 @@ export default function OnboardingTemplates() {
                 <option value="">Any scope</option>
                 <option value="all">All tracks</option>
                 <option value="US">US only</option>
-                <option value="TeamB">TeamB only</option>
               </select>
             </div>
             {templates.length === 0 && <div className="otpl-muted">No templates match.</div>}
@@ -317,10 +327,19 @@ export default function OnboardingTemplates() {
                 onClick={() => setSelectedId(t.id)}
               >
                 <div>
-                  <strong>{t.key}</strong>
+                  <strong>
+                    {t.key}
+                    {t.composer_managed && (
+                      <Lock size={10} style={{ marginLeft: 6, color: 'var(--text-muted)' }} aria-label="Code-managed" />
+                    )}
+                  </strong>
                   <span className="otpl-scope">{TRACK_LABELS[t.track] || t.track} · {t.position}</span>
                 </div>
-                <div className="otpl-muted">{t.subject?.slice(0, 50) || '(no subject)'}</div>
+                <div className="otpl-muted">
+                  {t.composer_managed
+                    ? 'Rendered by MJML composer — DB edits have no effect'
+                    : (t.subject?.slice(0, 50) || '(no subject)')}
+                </div>
               </button>
             ))}
           </aside>
@@ -349,11 +368,26 @@ export default function OnboardingTemplates() {
                     <button type="button" onClick={onSendTest} disabled={!isSuperAdmin} title={isSuperAdmin ? 'Send a test to yourself' : 'Super admin only'}>
                       <Send size={12} /> Send test
                     </button>
-                    <button type="button" className="primary" onClick={onSave} disabled={!dirty || saving || !isSuperAdmin}>
-                      <Save size={12} /> {saving ? 'Saving…' : 'Save'}
-                    </button>
+                    {!templates.find(t => t.id === selectedId)?.composer_managed && (
+                      <button type="button" className="primary" onClick={onSave} disabled={!dirty || saving || !isSuperAdmin}>
+                        <Save size={12} /> {saving ? 'Saving…' : 'Save'}
+                      </button>
+                    )}
                   </div>
                 </header>
+
+                {templates.find(t => t.id === selectedId)?.composer_managed && (
+                  <div className="otpl-composer-banner">
+                    <Lock size={14} />
+                    <div>
+                      <strong>This template is rendered by the MJML composer.</strong>
+                      <div className="otpl-muted" style={{ fontSize: 11.5, marginTop: 2 }}>
+                        Changes in this editor are saved but ignored at send time. To change the design, edit{' '}
+                        <code>server/onboarding/email/templates-us.js</code>. The <em>Send test</em> button still fires the composer output.
+                      </div>
+                    </div>
+                  </div>
+                )}
 
                 <div className="otpl-editor-body">
                   <div className="otpl-editor-fields">

@@ -18,20 +18,20 @@ const icsLib = require('./email/ics');
 const pipelineStages = require('./services/pipeline-stages');
 
 const router = express.Router();
-const STAGES = [
-  'New',
-  'Call for Interview',
-  'Interview Set',
-  'Interview Passed',
-  'Training Day 1',
-  'Training Day 2',
-  'Passed Training',
-  'Hired',
-  'No-Show',
-  'Unresponsive',
-  'Withdrawn',
-  'Rejected',
+// Stage keys come from the pipeline_stages table. This fallback array is only
+// used for sanity checks before the DB has booted (shouldn't happen in prod).
+const STAGE_FALLBACK = [
+  'New', 'Call for Interview', 'Interview Set', 'Interview Passed',
+  'Training Day 1', 'Training Day 2', 'Passed Training',
+  'Hired', 'No-Show', 'Unresponsive', 'Withdrawn', 'Rejected',
 ];
+function isValidStage(key) {
+  try {
+    const row = db.prepare('SELECT 1 FROM pipeline_stages WHERE key = ? AND active = 1 LIMIT 1').get(key);
+    if (row) return true;
+  } catch (_) {}
+  return STAGE_FALLBACK.includes(key);
+}
 const TRAINING_STAGES = new Set(['Training Day 1', 'Training Day 2', 'Passed Training']);
 const LIFECYCLE_STATUSES = ['candidate', 'hired', 'active', 'separated'];
 const SEPARATION_TYPES = ['voluntary', 'involuntary', 'no-call-no-show', 'failed training', 'other'];
@@ -442,7 +442,7 @@ function buildPeopleQuery(filters) {
     conditions.push('c.lifecycle_status = ?');
     params.push(filters.lifecycleStatus);
   }
-  if (filters.stage && STAGES.includes(filters.stage)) {
+  if (filters.stage && isValidStage(filters.stage)) {
     conditions.push('c.stage = ?');
     params.push(filters.stage);
   }
@@ -1217,10 +1217,14 @@ router.post('/trainings/:id/enroll', async (req, res) => {
       db.prepare(`INSERT INTO candidate_training (candidate_id, training_session_id, enrolled_at, status, attendance_json)
                    VALUES (?, ?, datetime('now'), 'enrolled', '[]')`).run(candidateId, sessionId);
     }
-    db.prepare(`UPDATE candidates SET stage = 'Training Scheduled', updated_at = datetime('now') WHERE id = ?`)
-      .run(candidateId);
-    db.prepare(`INSERT INTO stage_history (candidate_id, from_stage, to_stage, changed_by) VALUES (?, ?, 'Training Scheduled', ?)`)
-      .run(candidateId, candidate.stage, user);
+    // Map enrollment to the correct new-world stage based on the session's day.
+    // Falls back to Training Day 1 for legacy sessions without a day column.
+    const nextStage = session.day === 2 ? 'Training Day 2' : 'Training Day 1';
+    const sessionCol = session.day === 2 ? 'training_day2_session_id' : 'training_day1_session_id';
+    db.prepare(`UPDATE candidates SET stage = ?, ${sessionCol} = ?, updated_at = datetime('now') WHERE id = ?`)
+      .run(nextStage, sessionId, candidateId);
+    db.prepare(`INSERT INTO stage_history (candidate_id, from_stage, to_stage, changed_by) VALUES (?, ?, ?, ?)`)
+      .run(candidateId, candidate.stage, nextStage, user);
 
     // Patch calendar event — add candidate as attendee + update title count
     const newCount = enrolled + (existing && existing.status !== 'enrolled' ? 1 : (existing ? 0 : 1));
@@ -1452,7 +1456,7 @@ router.patch('/candidates/:id/stage', (req, res) => {
   if (!Number.isInteger(candidateId) || candidateId < 1) {
     return res.status(400).json({ error: 'Invalid candidate id' });
   }
-  if (!STAGES.includes(stage)) return res.status(400).json({ error: 'Invalid candidate stage' });
+  if (!isValidStage(stage)) return res.status(400).json({ error: 'Invalid candidate stage' });
 
   const candidate = db.prepare('SELECT id, name, stage FROM candidates WHERE id = ?').get(candidateId);
   if (!candidate) return res.status(404).json({ error: 'Candidate not found' });
@@ -2266,14 +2270,23 @@ router.post('/candidates/:id/claim', (req, res) => {
 // ─── Email templates ────────────────────────────────────────────────────────
 
 router.get('/templates', (req, res) => {
+  const rows = templates.listTemplates({
+    track:    req.query.track,
+    position: req.query.position,
+    search:   req.query.q,
+  });
+  // Decorate rows with a flag telling the UI "this template is rendered by
+  // the MJML composer, DB edits here do nothing". The UI shows a lock badge
+  // and swaps the editor for a preview.
+  const decorated = rows.map(r => ({
+    ...r,
+    composer_managed: templates.COMPOSER_MANAGED_KEYS.has(r.key),
+  }));
   res.json({
-    templates: templates.listTemplates({
-      track:    req.query.track,
-      position: req.query.position,
-      search:   req.query.q,
-    }),
+    templates: decorated,
     mergeFields: templates.MERGE_FIELDS,
     templateKeys: templates.TEMPLATE_KEYS,
+    composerManagedKeys: [...templates.COMPOSER_MANAGED_KEYS],
   });
 });
 
@@ -2284,6 +2297,13 @@ router.get('/templates/:id', (req, res) => {
 });
 
 router.patch('/templates/:id', requireSuperAdmin, (req, res) => {
+  const existing = templates.getTemplateById(Number(req.params.id));
+  if (existing && templates.COMPOSER_MANAGED_KEYS.has(existing.key)) {
+    return res.status(409).json({
+      error: `"${existing.key}" is rendered by the MJML composer. Edit it in server/onboarding/email/templates-us.js — DB edits have no effect.`,
+      code: 'composer_managed',
+    });
+  }
   try {
     const updated = templates.updateTemplate(
       Number(req.params.id),

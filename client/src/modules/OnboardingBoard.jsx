@@ -47,7 +47,9 @@ function formatInterviewTime(sqlDate) {
   }).format(d) + ' ET';
 }
 
-const STAGE_COLORS = {
+// Fallback palette — only used if the pipeline_stages config hasn't loaded.
+// Normally the color comes from board.stageConfig returned by the server.
+const STAGE_COLORS_FALLBACK = {
   'New':                '#6b7280',
   'Call for Interview': '#2563eb',
   'Interview Set':      '#7c3aed',
@@ -62,7 +64,12 @@ const STAGE_COLORS = {
   'Rejected':           '#dc2626',
 };
 
-function BoardTable({ candidates, stages, onOpen, sort, onSort }) {
+function stageColorFromConfig(board, key) {
+  const config = (board?.stageConfig || []).find(s => s.key === key);
+  return config?.color || STAGE_COLORS_FALLBACK[key] || '#6b7280';
+}
+
+function BoardTable({ candidates, stages, onOpen, sort, onSort, board }) {
   const sorted = [...candidates].sort((a, b) => {
     const dir = sort.dir === 'asc' ? 1 : -1;
     const k = sort.key;
@@ -109,7 +116,7 @@ function BoardTable({ candidates, stages, onOpen, sort, onSort }) {
                 {c.email && <div className="ob-board-table-sub">{c.email}</div>}
               </td>
               <td>
-                <span className="ob-board-table-stage" style={{ background: STAGE_COLORS[c.stage] || '#6b7280' }}>
+                <span className="ob-board-table-stage" style={{ background: stageColorFromConfig(board, c.stage) }}>
                   {c.stage}
                 </span>
                 {c.lifecycle_status && c.lifecycle_status !== 'candidate' && (
@@ -517,6 +524,7 @@ export default function OnboardingBoard() {
               onOpen={id => setDrawerCandidateId(id)}
               sort={tableSort}
               onSort={setTableSort}
+              board={board}
             />
           ) : (
           <div className="onboarding-board" aria-label="Candidate pipeline">

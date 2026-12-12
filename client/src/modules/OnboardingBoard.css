@@ -566,6 +566,9 @@
 @media (max-width: 1100px) {
   .psp-table-head, .psp-row { grid-template-columns: 1fr; gap: 4px; }
 }
+.otpl-composer-banner { display: flex; align-items: flex-start; gap: 10px; padding: 12px 14px; margin: 0 0 14px; border: 1px solid var(--amber-200, #fde68a); border-radius: var(--r-sm); background: var(--amber-050, #fffbeb); color: #92400e; }
+.otpl-composer-banner strong { color: #78350f; display: block; }
+.otpl-composer-banner code { padding: 1px 5px; background: rgba(0,0,0,.08); border-radius: 3px; font: 500 11px var(--font-mono); }
 
 /* Candidate drawer */
 .cdrawer-backdrop { position: fixed; inset: 0; z-index: 900; background: rgba(17, 24, 28, .45); display: flex; justify-content: flex-end; }
