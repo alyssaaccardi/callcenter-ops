@@ -14,7 +14,9 @@ import SeparationModal from './SeparationModal';
 import StageTriggerEmailModal from './StageTriggerEmailModal';
 import TrainingSessionModal from './TrainingSessionModal';
 import OnboardingTraining from './OnboardingTraining';
-import { GraduationCap } from 'lucide-react';
+import OnboardingHome from './OnboardingHome';
+import { GraduationCap, Home, LayoutGrid, Table as TableIcon } from 'lucide-react';
+import { fmtRelative } from '../utils/dates';
 import OnboardingPeople from './OnboardingPeople';
 import OnboardingTemplates from './OnboardingTemplates';
 import { Users as UsersIcon, Settings as SettingsIcon } from 'lucide-react';
@@ -44,6 +46,103 @@ function formatInterviewTime(sqlDate) {
   }).format(d) + ' ET';
 }
 
+const STAGE_COLORS = {
+  'New':                '#6b7280',
+  'Call for Interview': '#2563eb',
+  'Interview Set':      '#7c3aed',
+  'Interview Passed':   '#059669',
+  'Training Scheduled': '#0891b2',
+  'Training Completed': '#16a34a',
+  'Hired':              '#15803d',
+  'No-Show':            '#d97706',
+  'Unresponsive':       '#ca8a04',
+  'Withdrawn':          '#6b7280',
+  'Rejected':           '#dc2626',
+};
+
+function BoardTable({ candidates, stages, onOpen, sort, onSort }) {
+  const sorted = [...candidates].sort((a, b) => {
+    const dir = sort.dir === 'asc' ? 1 : -1;
+    const k = sort.key;
+    const av = a[k] ?? '';
+    const bv = b[k] ?? '';
+    if (k === 'stage') {
+      const idx = { ...Object.fromEntries(stages.map((s, i) => [s, i])) };
+      return dir * ((idx[av] ?? 99) - (idx[bv] ?? 99));
+    }
+    if (typeof av === 'number' && typeof bv === 'number') return dir * (av - bv);
+    return dir * String(av).localeCompare(String(bv));
+  });
+
+  function clickHeader(key) {
+    if (sort.key === key) onSort({ key, dir: sort.dir === 'asc' ? 'desc' : 'asc' });
+    else onSort({ key, dir: key === 'updated_at' || key === 'created_at' ? 'desc' : 'asc' });
+  }
+
+  const SortArrow = ({ k }) => sort.key === k ? (
+    <span style={{ marginLeft: 3, fontSize: 9, color: 'var(--text-muted)' }}>{sort.dir === 'asc' ? '↑' : '↓'}</span>
+  ) : null;
+
+  return (
+    <div className="ob-board-table-wrap">
+      <table className="ob-board-table">
+        <thead>
+          <tr>
+            <th onClick={() => clickHeader('name')}>Name <SortArrow k="name" /></th>
+            <th onClick={() => clickHeader('stage')}>Stage <SortArrow k="stage" /></th>
+            <th onClick={() => clickHeader('track')}>Track / Position <SortArrow k="track" /></th>
+            <th>Contact</th>
+            <th onClick={() => clickHeader('updated_at')}>Last activity <SortArrow k="updated_at" /></th>
+            <th>Flags</th>
+          </tr>
+        </thead>
+        <tbody>
+          {sorted.length === 0 && (
+            <tr><td colSpan={6} className="ob-board-table-empty">No candidates match.</td></tr>
+          )}
+          {sorted.map(c => (
+            <tr key={c.id} className="ob-board-table-row" onClick={() => onOpen(c.id)}>
+              <td>
+                <strong>{c.name}</strong>
+                {c.email && <div className="ob-board-table-sub">{c.email}</div>}
+              </td>
+              <td>
+                <span className="ob-board-table-stage" style={{ background: STAGE_COLORS[c.stage] || '#6b7280' }}>
+                  {c.stage}
+                </span>
+                {c.lifecycle_status && c.lifecycle_status !== 'candidate' && (
+                  <div className="ob-board-table-sub">{c.lifecycle_status}</div>
+                )}
+              </td>
+              <td>
+                {c.track}
+                <div className="ob-board-table-sub">{c.position}</div>
+              </td>
+              <td>
+                {c.phone || <span className="ob-board-table-sub">—</span>}
+                {c.owner_user && <div className="ob-board-table-sub">owner: {c.owner_user.split('@')[0]}</div>}
+              </td>
+              <td className="ob-board-table-sub">
+                {c.updated_at ? fmtRelative(c.updated_at) : '—'}
+              </td>
+              <td>
+                <div style={{ display: 'flex', gap: 4, flexWrap: 'wrap' }}>
+                  {c.needs_reply_count > 0 && <span className="onboarding-badge is-warn">Reply</span>}
+                  {c.unread_count > 0 && <span className="onboarding-badge is-info">{c.unread_count}</span>}
+                  {c.application_status === 'submitted' && <span className="onboarding-badge is-ok">Application ✓</span>}
+                  {c.knockout_flags_json && c.knockout_flags_json !== '[]' && <span className="onboarding-badge is-crit">⚠</span>}
+                  {c.resume_s3_key && <span className="onboarding-badge is-ok">Resume</span>}
+                  {c.needs_followup === 1 && <span className="onboarding-badge is-warn">Follow up</span>}
+                </div>
+              </td>
+            </tr>
+          ))}
+        </tbody>
+      </table>
+    </div>
+  );
+}
+
 export default function OnboardingBoard() {
   const [board, setBoard] = useState({ candidates: [], tracks: [], positions: [], stages: [], activity: [] });
   const [loading, setLoading] = useState(true);
@@ -64,8 +163,15 @@ export default function OnboardingBoard() {
   const [triggers, setTriggers] = useState({});
   const [trainingTarget, setTrainingTarget] = useState(null);
   const [envFlags, setEnvFlags] = useState({ jobsEnabled: true });
-  const [view, setView] = useState('board');
+  const [view, setView] = useState('home');
   const [boardFilter, setBoardFilter] = useState('all');
+  const [boardLayout, setBoardLayout] = useState(() => localStorage.getItem('ob_board_layout') || 'kanban');
+  const [tableSort, setTableSort] = useState({ key: 'updated_at', dir: 'desc' });
+
+  function toggleLayout(next) {
+    setBoardLayout(next);
+    localStorage.setItem('ob_board_layout', next);
+  }
   // { candidate, interview?: existing when rescheduling }
 
   const loadBoard = useCallback(async () => {
@@ -267,6 +373,15 @@ export default function OnboardingBoard() {
             <button
               type="button"
               role="tab"
+              aria-selected={view === 'home'}
+              className={view === 'home' ? 'active' : ''}
+              onClick={() => setView('home')}
+            >
+              <Home size={14} /> Home
+            </button>
+            <button
+              type="button"
+              role="tab"
               aria-selected={view === 'board'}
               className={view === 'board' ? 'active' : ''}
               onClick={() => setView('board')}
@@ -350,10 +465,23 @@ export default function OnboardingBoard() {
           <button type="button" className={`onboarding-filter-chip${boardFilter === 'has_unread' ? ' is-active' : ''}`} onClick={() => setBoardFilter('has_unread')}>
             Has unread ({board.candidates.filter(c => c.unread_count > 0).length})
           </button>
+          <div className="ob-layout-toggle">
+            <button type="button" className={boardLayout === 'kanban' ? 'is-active' : ''} onClick={() => toggleLayout('kanban')} title="Kanban view">
+              <LayoutGrid size={12} /> Kanban
+            </button>
+            <button type="button" className={boardLayout === 'table' ? 'is-active' : ''} onClick={() => toggleLayout('table')} title="Table view">
+              <TableIcon size={12} /> Table
+            </button>
+          </div>
         </div>
       )}
 
-      {view === 'calendar' ? (
+      {view === 'home' ? (
+        <OnboardingHome
+          onOpenCandidate={(id) => setDrawerCandidateId(id)}
+          onNavigate={setView}
+        />
+      ) : view === 'calendar' ? (
         <OnboardingCalendar />
       ) : view === 'inbox' ? (
         <OnboardingInbox />
@@ -367,6 +495,15 @@ export default function OnboardingBoard() {
         <div className="onboarding-loading">Loading candidates…</div>
       ) : (
         <div className="onboarding-layout">
+          {boardLayout === 'table' ? (
+            <BoardTable
+              candidates={filteredCandidates}
+              stages={board.stages}
+              onOpen={id => setDrawerCandidateId(id)}
+              sort={tableSort}
+              onSort={setTableSort}
+            />
+          ) : (
           <div className="onboarding-board" aria-label="Candidate pipeline">
             {board.stages.map(stage => (
               <section
@@ -522,6 +659,7 @@ export default function OnboardingBoard() {
               </section>
             ))}
           </div>
+          )}
 
           <aside className="onboarding-activity">
             <h2><Activity size={17} /> Team activity</h2>

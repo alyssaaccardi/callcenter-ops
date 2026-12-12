@@ -259,6 +259,27 @@ ensureColumn('candidates', 'separation_type', 'TEXT');
 ensureColumn('candidates', 'separation_notes', 'TEXT');
 ensureColumn('candidates', 'rehire_eligible', 'TEXT');
 ensureColumn('candidates', 'archived_at', 'TEXT');
+ensureColumn('candidates', 'owner_user', 'TEXT');
+
+db.exec('CREATE INDEX IF NOT EXISTS idx_candidates_owner ON candidates(owner_user)');
+db.exec('CREATE INDEX IF NOT EXISTS idx_stage_history_candidate_time ON stage_history(candidate_id, created_at)');
+db.exec('CREATE INDEX IF NOT EXISTS idx_activity_log_user_action ON activity_log(user, action, created_at)');
+db.exec('CREATE INDEX IF NOT EXISTS idx_email_threads_needs_reply ON email_threads(needs_reply, last_message_at)');
+db.exec('CREATE INDEX IF NOT EXISTS idx_interviews_outcome ON interviews(outcome, outcome_at)');
+db.exec('CREATE INDEX IF NOT EXISTS idx_call_attempts_cand_time ON call_attempts(candidate_id, created_at)');
+
+// Default stuck thresholds (per-stage, days). Admin can override via settings.
+db.prepare(`INSERT OR IGNORE INTO settings (key, value) VALUES ('stuck_thresholds_json', ?)`).run(JSON.stringify({
+  'New': 7,
+  'Call for Interview': 3,
+  'Interview Set': 2,
+  'Interview Passed': 5,
+  'Training Scheduled': 2,
+  'Training Completed': 3,
+  'No-Show': 14,
+  'Unresponsive': 14,
+  'Withdrawn': 30,
+}));
 
 db.exec(`
 CREATE TABLE IF NOT EXISTS backups_log (

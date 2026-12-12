@@ -12,6 +12,7 @@ const reminders = require('./services/reminders');
 const backup = require('./services/backup');
 const applicationForm = require('./application-form');
 const preflight = require('./services/preflight');
+const home = require('./services/home');
 
 const router = express.Router();
 const STAGES = [
@@ -245,6 +246,57 @@ router.get('/stream', (req, res) => {
     clearInterval(heartbeat);
     clients.delete(res);
   });
+});
+
+// ─── Candidate notes ────────────────────────────────────────────────────────
+
+router.get('/candidates/:id/notes', (req, res) => {
+  const candidateId = Number(req.params.id);
+  if (!Number.isInteger(candidateId)) return res.status(400).json({ error: 'Invalid candidate id' });
+  const notes = db.prepare(`
+    SELECT id, user, body, created_at FROM notes
+    WHERE candidate_id = ?
+    ORDER BY id DESC
+  `).all(candidateId);
+  res.json({ notes });
+});
+
+router.post('/candidates/:id/notes', (req, res) => {
+  const candidateId = Number(req.params.id);
+  if (!Number.isInteger(candidateId)) return res.status(400).json({ error: 'Invalid candidate id' });
+  const body = String(req.body?.body || '').trim();
+  if (!body) return res.status(400).json({ error: 'Note body required' });
+  if (body.length > 5000) return res.status(400).json({ error: 'Note too long (5000 character max)' });
+  const candidate = db.prepare('SELECT name FROM candidates WHERE id = ?').get(candidateId);
+  if (!candidate) return res.status(404).json({ error: 'Candidate not found' });
+  try {
+    const row = db.prepare(`
+      INSERT INTO notes (candidate_id, user, body) VALUES (?, ?, ?) RETURNING id, created_at
+    `).get(candidateId, actor(req), body);
+    recordActivity(actor(req), 'note_added', 'candidate', candidateId, {
+      name: candidate.name, note_id: row.id,
+    });
+    broadcast({ type: 'refresh' });
+    res.status(201).json({ id: row.id, created_at: row.created_at });
+  } catch (error) {
+    console.error('[onboarding] note create failed:', error.message);
+    res.status(500).json({ error: 'Could not save note.' });
+  }
+});
+
+router.delete('/candidates/:id/notes/:noteId', (req, res) => {
+  const candidateId = Number(req.params.id);
+  const noteId = Number(req.params.noteId);
+  const note = db.prepare('SELECT * FROM notes WHERE id = ? AND candidate_id = ?').get(noteId, candidateId);
+  if (!note) return res.status(404).json({ error: 'Note not found' });
+  const me = actor(req);
+  if (note.user !== me && !isSuperAdmin(req)) {
+    return res.status(403).json({ error: 'Only the author or a super admin can delete this note.' });
+  }
+  db.prepare('DELETE FROM notes WHERE id = ?').run(noteId);
+  recordActivity(me, 'note_deleted', 'candidate', candidateId, { note_id: noteId });
+  broadcast({ type: 'refresh' });
+  res.json({ ok: true });
 });
 
 router.get('/candidates/:id', (req, res) => {
@@ -1229,6 +1281,97 @@ router.post('/candidates/:id/outcome', async (req, res) => {
 
 router.get('/rejection-reasons', (req, res) => {
   res.json({ reasons: REJECTION_REASONS });
+});
+
+// ─── Home page (alerts + action queue + today + reports) ────────────────────
+
+router.get('/home/alerts', (req, res) => {
+  res.json(home.getAlerts({ trackId: req.query.trackId }));
+});
+
+router.get('/home/action-queue', (req, res) => {
+  res.json(home.getActionQueue({
+    trackId: req.query.trackId,
+    me: actor(req),
+    ownerFilter: req.query.owner || 'all',
+  }));
+});
+
+router.get('/home/today', (req, res) => {
+  res.json(home.getToday({ trackId: req.query.trackId }));
+});
+
+router.get('/home/reports/:name', (req, res) => {
+  const fn = home.REPORTS[req.params.name];
+  if (!fn) return res.status(404).json({ error: 'Report not found' });
+  try {
+    res.json(fn({
+      trackId: req.query.trackId,
+      dateFrom: req.query.dateFrom,
+      dateTo: req.query.dateTo,
+    }));
+  } catch (error) {
+    console.error('[onboarding/home]', req.params.name, 'failed:', error.message);
+    res.status(500).json({ error: error.message });
+  }
+});
+
+router.get('/home/reports/:name/export.csv', (req, res) => {
+  const fn = home.REPORTS[req.params.name];
+  if (!fn) return res.status(404).send('Report not found');
+  try {
+    const data = fn({
+      trackId: req.query.trackId,
+      dateFrom: req.query.dateFrom,
+      dateTo: req.query.dateTo,
+    });
+    // Flatten to CSV: pick the first array-valued property
+    const arrKey = Object.keys(data).find(k => Array.isArray(data[k]));
+    if (!arrKey || data[arrKey].length === 0) {
+      res.setHeader('Content-Type', 'text/csv; charset=utf-8');
+      res.setHeader('Content-Disposition', `attachment; filename="onboarding-${req.params.name}-${new Date().toISOString().slice(0,10)}.csv"`);
+      res.send('no data\n');
+      return;
+    }
+    const headers = Object.keys(data[arrKey][0]);
+    const escape = v => {
+      if (v == null) return '';
+      const s = String(v);
+      return /[",\n]/.test(s) ? `"${s.replace(/"/g, '""')}"` : s;
+    };
+    const lines = [headers.join(',')];
+    for (const row of data[arrKey]) lines.push(headers.map(h => escape(row[h])).join(','));
+    res.setHeader('Content-Type', 'text/csv; charset=utf-8');
+    res.setHeader('Content-Disposition', `attachment; filename="onboarding-${req.params.name}-${new Date().toISOString().slice(0,10)}.csv"`);
+    recordActivity(actor(req), 'report_exported', 'report', req.params.name, { trackId: req.query.trackId });
+    res.send(lines.join('\r\n'));
+  } catch (error) {
+    console.error('[onboarding/home] CSV export failed:', error.message);
+    res.status(500).send(error.message);
+  }
+});
+
+router.post('/candidates/:id/claim', (req, res) => {
+  const candidateId = Number(req.params.id);
+  if (!Number.isInteger(candidateId)) return res.status(400).json({ error: 'Invalid candidate id' });
+  const action = String(req.body?.action || 'claim');
+  const candidate = db.prepare('SELECT id, name FROM candidates WHERE id = ?').get(candidateId);
+  if (!candidate) return res.status(404).json({ error: 'Candidate not found' });
+  const me = actor(req);
+  try {
+    if (action === 'release') {
+      db.prepare("UPDATE candidates SET owner_user = NULL, updated_at = datetime('now') WHERE id = ?").run(candidateId);
+      recordActivity(me, 'candidate_released', 'candidate', candidateId, { name: candidate.name });
+    } else {
+      db.prepare("UPDATE candidates SET owner_user = ?, updated_at = datetime('now') WHERE id = ?").run(me, candidateId);
+      recordActivity(me, 'candidate_claimed', 'candidate', candidateId, { name: candidate.name });
+    }
+    home.invalidate();
+    broadcast({ type: 'refresh' });
+    res.json({ ok: true, owner: action === 'release' ? null : me });
+  } catch (error) {
+    res.status(500).json({ error: error.message });
+  }
 });
 
 // ─── Email templates ────────────────────────────────────────────────────────
