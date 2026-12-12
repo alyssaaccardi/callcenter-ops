@@ -2,7 +2,7 @@ import { useCallback, useEffect, useMemo, useRef, useState } from 'react';
 import {
   AlertTriangle, CheckCircle2, Mail, FileText, Phone, Clock, Users, Video,
   RefreshCw, Download, UserPlus, Activity, Calendar as CalendarIcon,
-  TrendingUp, Zap,
+  TrendingUp, Zap, ClipboardCheck,
 } from 'lucide-react';
 import api from '../api';
 import { useAuth } from '../context/AuthContext';
@@ -17,6 +17,7 @@ function isoDaysAgo(days) {
 function todayIso() { return new Date().toISOString().slice(0, 10); }
 
 const QUEUE_ICONS = {
+  new_applications: ClipboardCheck,
   awaiting_reply:   Mail,
   new_resumes:      FileText,
   calls_due:        Phone,
@@ -337,6 +338,7 @@ export default function OnboardingHome({ onOpenCandidate, onNavigate }) {
 
   function handleQueueItemClick(groupType, item) {
     if (item.candidate_id) onOpenCandidate?.(item.candidate_id);
+    else if (item.id) onOpenCandidate?.(item.id);
     else if (groupType === 'unmatched' || groupType === 'awaiting_reply') onNavigate?.('inbox');
     else if (groupType === 'attendance_today') onNavigate?.('training');
   }
@@ -429,19 +431,27 @@ export default function OnboardingHome({ onOpenCandidate, onNavigate }) {
                       onClick={() => handleQueueItemClick(key, item)}
                     >
                       <div className="hb-queue-item-main">
-                        <strong>{item.candidate_name || item.name || item.subject || item.from_address || '—'}</strong>
+                        <strong>
+                          {item.candidate_name || item.name || item.subject || item.from_address || '—'}
+                          {key === 'new_applications' && item.knockout_count > 0 && (
+                            <span className="onboarding-badge is-crit" style={{ marginLeft: 6 }}>
+                              ⚠ {item.knockout_count} flag{item.knockout_count === 1 ? '' : 's'}
+                            </span>
+                          )}
+                        </strong>
                         <span className="hb-queue-item-meta">
                           {item.last_message_at && fmtRelative(item.last_message_at)}
                           {item.start_at && ` · ${fmtDayTime(item.start_at)}`}
                           {item.last_attempt && ` · last call ${fmtRelative(item.last_attempt)}`}
-                          {item.created_at && !item.last_message_at && !item.start_at && fmtRelative(item.created_at)}
+                          {item.submitted_at && `submitted ${fmtRelative(item.submitted_at)}`}
+                          {item.created_at && !item.last_message_at && !item.start_at && !item.submitted_at && fmtRelative(item.created_at)}
                         </span>
                       </div>
-                      {item.candidate_id && owner !== 'mine' && (
+                      {(item.candidate_id || (key === 'new_applications' && item.id)) && owner !== 'mine' && (
                         <button
                           type="button"
                           className="hb-claim-btn"
-                          onClick={e => { e.stopPropagation(); claim(item.candidate_id); }}
+                          onClick={e => { e.stopPropagation(); claim(item.candidate_id || item.id); }}
                           title="Claim as mine"
                         >
                           <UserPlus size={11} /> Claim

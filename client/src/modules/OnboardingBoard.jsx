@@ -15,7 +15,7 @@ import StageTriggerEmailModal from './StageTriggerEmailModal';
 import TrainingSessionModal from './TrainingSessionModal';
 import OnboardingTraining from './OnboardingTraining';
 import OnboardingHome from './OnboardingHome';
-import { GraduationCap, Home, LayoutGrid, Table as TableIcon } from 'lucide-react';
+import { Headset, Home, LayoutGrid, Table as TableIcon } from 'lucide-react';
 import { fmtRelative } from '../utils/dates';
 import OnboardingPeople from './OnboardingPeople';
 import OnboardingTemplates from './OnboardingTemplates';
@@ -413,7 +413,7 @@ export default function OnboardingBoard() {
               className={view === 'training' ? 'active' : ''}
               onClick={() => setView('training')}
             >
-              <GraduationCap size={14} /> Training
+              <Headset size={14} /> Training
             </button>
             <button
               type="button"

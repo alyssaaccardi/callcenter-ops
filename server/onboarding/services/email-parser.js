@@ -12,6 +12,9 @@ const JOB_BOARD_PATTERNS = [
   /(?:^|@|\.)glassdoor\.com$/i,
   /(?:^|@|\.)monster\.com$/i,
   /(?:^|@|\.)careerbuilder\.com$/i,
+];
+
+const VOICEMAIL_PATTERNS = [
   /(?:^|@|\.)urphonemessages\.com$/i,
 ];
 
@@ -19,6 +22,12 @@ function isJobBoardAddress(email) {
   if (!email) return false;
   const addr = String(email).toLowerCase();
   return JOB_BOARD_PATTERNS.some(re => re.test(addr));
+}
+
+function isVoicemailAddress(email) {
+  if (!email) return false;
+  const addr = String(email).toLowerCase();
+  return VOICEMAIL_PATTERNS.some(re => re.test(addr));
 }
 
 function extractEmailAddress(fromRaw) {
@@ -116,6 +125,74 @@ Return JSON only, no prose.`;
   }
 }
 
+async function parseVoicemailCallback({ fromRaw, subject, body, source }) {
+  const apiKey = process.env.ANTHROPIC_API_KEY;
+  if (!apiKey) {
+    return {
+      name: '',
+      email: '',
+      phone: '',
+      position_hint: '',
+      message_summary: '',
+      confidence: 'low',
+      reason: 'No Anthropic API key — voicemail body not parsed.',
+    };
+  }
+  const client = new Anthropic({ apiKey });
+  const trimmedBody = String(body || '').slice(0, 8000);
+  const prompt = `You are extracting caller details from a voicemail transcript forwarded by an answering service.
+
+IMPORTANT CONTEXT: The caller is almost always an EXISTING JOB CANDIDATE calling back about their application — not a new applicant. Extract whatever identifying information you can find so we can match them to an existing candidate record.
+
+Email source: ${source}
+Subject: ${subject || '(none)'}
+
+Transcript body:
+---
+${trimmedBody}
+---
+
+Extract CALLER info (not the answering service's info). Return ONLY a JSON object with:
+- name: caller's full name if stated (empty string if not)
+- phone: caller's callback number as a plain string (empty string if not found) — this is the most important field
+- email: caller's email if they spelled it out (usually empty for voicemails)
+- position_hint: role they mentioned, if any
+- message_summary: one short sentence summarizing why they called (e.g. "returning a call about interview", "has questions about training")
+- confidence: "high" / "medium" / "low" — your confidence in the phone number specifically
+
+Return JSON only, no prose.`;
+
+  const response = await client.messages.create({
+    model: 'claude-haiku-4-5-20251001',
+    max_tokens: 400,
+    messages: [{ role: 'user', content: prompt }],
+  });
+  const text = response?.content?.[0]?.text || '';
+  const match = text.match(/\{[\s\S]*\}/);
+  if (!match) {
+    return {
+      name: '', email: '', phone: '', position_hint: '', message_summary: '',
+      confidence: 'low', reason: 'AI returned no JSON',
+    };
+  }
+  try {
+    const parsed = JSON.parse(match[0]);
+    return {
+      name: String(parsed.name || '').trim(),
+      email: String(parsed.email || '').trim().toLowerCase(),
+      phone: String(parsed.phone || '').trim(),
+      position_hint: String(parsed.position_hint || '').trim(),
+      message_summary: String(parsed.message_summary || '').trim(),
+      confidence: ['high', 'medium', 'low'].includes(parsed.confidence) ? parsed.confidence : 'medium',
+    };
+  } catch (_) {
+    return {
+      name: '', email: '', phone: '', position_hint: '', message_summary: '',
+      confidence: 'low', reason: 'AI returned invalid JSON',
+    };
+  }
+}
+
 async function parseThreadForCandidate(thread) {
   const inboundMsgs = (thread.messages || []).filter(m => !m.isOutbound);
   const firstInbound = inboundMsgs[0] || thread.messages?.[0];
@@ -123,15 +200,19 @@ async function parseThreadForCandidate(thread) {
   const senderAddr = extractEmailAddress(fromRaw);
   const subject = thread.subject || firstInbound?.subject || '';
 
-  const sourceLabel = isJobBoardAddress(senderAddr) ? senderAddr.split('@')[1] : 'direct';
-  const needsAi = isJobBoardAddress(senderAddr);
+  const isVoicemail = isVoicemailAddress(senderAddr);
+  const isJobBoard = isJobBoardAddress(senderAddr);
+  const kind = isVoicemail ? 'voicemail_callback' : isJobBoard ? 'job_board' : 'direct';
+  const sourceLabel = (isVoicemail || isJobBoard) ? senderAddr.split('@')[1] : 'direct';
+  const needsAi = isVoicemail || isJobBoard;
 
   let draft;
-  if (needsAi) {
+  if (isVoicemail) {
     const body = pickBody(thread.messages);
-    draft = await parseWithAnthropic({
-      fromRaw, subject, body, source: sourceLabel,
-    });
+    draft = await parseVoicemailCallback({ fromRaw, subject, body, source: sourceLabel });
+  } else if (isJobBoard) {
+    const body = pickBody(thread.messages);
+    draft = await parseWithAnthropic({ fromRaw, subject, body, source: sourceLabel });
   } else {
     draft = {
       name: extractDisplayName(fromRaw),
@@ -155,6 +236,7 @@ async function parseThreadForCandidate(thread) {
 
   return {
     source: sourceLabel,
+    kind,
     needsAi,
     draft,
     attachments,
@@ -165,6 +247,7 @@ async function parseThreadForCandidate(thread) {
 module.exports = {
   parseThreadForCandidate,
   isJobBoardAddress,
+  isVoicemailAddress,
   extractEmailAddress,
   extractDisplayName,
 };

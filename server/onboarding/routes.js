@@ -2517,12 +2517,20 @@ router.post('/inbox/threads/:id/create-candidate', async (req, res) => {
 
 router.post('/inbox/threads/:id/link-to-candidate', async (req, res) => {
   const threadId = String(req.params.id);
-  const { candidateId: rawCandidateId, resume } = req.body || {};
+  const { candidateId: rawCandidateId, resume, reason } = req.body || {};
   const candidateId = Number(rawCandidateId);
   if (!Number.isInteger(candidateId)) return res.status(400).json({ error: 'candidateId required' });
 
-  const candidate = db.prepare('SELECT id, name, resume_s3_key FROM candidates WHERE id = ?').get(candidateId);
+  const candidate = db.prepare(
+    'SELECT id, name, resume_s3_key, merged_into_candidate_id, lifecycle_status FROM candidates WHERE id = ?',
+  ).get(candidateId);
   if (!candidate) return res.status(404).json({ error: 'Candidate not found' });
+  if (candidate.merged_into_candidate_id) {
+    return res.status(409).json({
+      error: 'That candidate was merged into another record. Pick the primary candidate instead.',
+      mergedInto: candidate.merged_into_candidate_id,
+    });
+  }
   const thread = gmail.getThreadFromCache(threadId);
   if (!thread) return res.status(404).json({ error: 'Thread not found' });
   if (thread.candidateId && thread.candidateId !== candidateId) {
@@ -2530,32 +2538,160 @@ router.post('/inbox/threads/:id/link-to-candidate', async (req, res) => {
   }
 
   const user = actor(req);
+  const previousResumeKey = candidate.resume_s3_key || null;
 
-  // Upload resume (keeps existing resume; new upload replaces resume_s3_key)
+  // Upload resume first (outside tx — network IO). If it fails, abort before any DB writes.
   const resumeResult = await uploadResumeFor(candidateId, resume);
-  if (resumeResult.key) {
-    db.prepare('UPDATE candidates SET resume_s3_key = ? WHERE id = ?').run(resumeResult.key, candidateId);
+  if (resume && !resumeResult.uploaded && resumeResult.error) {
+    return res.status(502).json({ error: `Resume upload failed: ${resumeResult.error}` });
   }
 
   try {
-    db.prepare('UPDATE email_threads SET candidate_id = ? WHERE thread_id = ?').run(candidateId, threadId);
+    db.transaction(() => {
+      if (resumeResult.key) {
+        db.prepare('UPDATE candidates SET resume_s3_key = ? WHERE id = ?').run(resumeResult.key, candidateId);
+      }
+      db.prepare('UPDATE email_threads SET candidate_id = ? WHERE thread_id = ?').run(candidateId, threadId);
+    })();
   } catch (error) {
-    console.error('[onboarding] link thread failed:', error.message);
+    console.error('[onboarding] link thread tx failed:', error.message);
+    return res.status(500).json({ error: 'Could not link thread.' });
   }
 
-  recordActivity(user, 'candidate_reapplied', 'candidate', candidateId, {
+  recordActivity(user, 'thread_linked_to_candidate', 'candidate', candidateId, {
     name: candidate.name,
     thread_id: threadId,
+    thread_subject: thread.subject || null,
     resume_uploaded: resumeResult.uploaded,
-    resume_error: resumeResult.error,
+    resume_replaced_previous: Boolean(resumeResult.key && previousResumeKey && previousResumeKey !== resumeResult.key),
+    reason: reason ? String(reason).slice(0, 200) : undefined,
   });
   broadcast({ type: 'refresh' });
 
   res.json({
     candidateId,
+    candidateName: candidate.name,
     linked: true,
     resumeUploaded: resumeResult.uploaded,
     resumeError: resumeResult.error,
+  });
+});
+
+// Type-ahead search over active candidates (name/email/phone)
+router.get('/candidates/search', (req, res) => {
+  const q = String(req.query.q || '').trim();
+  const limit = Math.min(Math.max(Number(req.query.limit) || 10, 1), 25);
+  if (q.length < 2) return res.json({ candidates: [] });
+
+  const likeTerm = `%${q.toLowerCase()}%`;
+  const phoneDigits = q.replace(/\D/g, '');
+  const phoneLike = phoneDigits.length >= 3 ? `%${phoneDigits}%` : null;
+
+  const rows = db.prepare(`
+    SELECT c.id, c.name, c.email, c.phone, c.stage, c.lifecycle_status,
+           c.rehire_eligible, c.separation_type, c.owner_user,
+           t.name AS track_name, p.name AS position_name,
+           c.updated_at
+    FROM candidates c
+    LEFT JOIN tracks t ON t.id = c.track_id
+    LEFT JOIN positions p ON p.id = c.position_id
+    WHERE c.merged_into_candidate_id IS NULL
+      AND (
+        LOWER(c.name) LIKE ?
+        OR LOWER(c.email) LIKE ?
+        ${phoneLike ? `OR REPLACE(REPLACE(REPLACE(REPLACE(REPLACE(c.phone, '-', ''), ' ', ''), '(', ''), ')', ''), '+', '') LIKE ?` : ''}
+      )
+    ORDER BY
+      CASE WHEN LOWER(c.name) LIKE ? THEN 0 ELSE 1 END,
+      c.updated_at DESC
+    LIMIT ?
+  `).all(
+    likeTerm, likeTerm,
+    ...(phoneLike ? [phoneLike] : []),
+    `${q.toLowerCase()}%`,
+    limit,
+  );
+
+  res.json({ candidates: rows });
+});
+
+// Suggest candidates for an inbox thread (phone-last-10 match, email-domain, name tokens)
+router.get('/inbox/threads/:id/suggest-candidates', async (req, res) => {
+  const threadId = String(req.params.id);
+  const thread = gmail.getThreadFromCache(threadId);
+  if (!thread) return res.status(404).json({ error: 'Thread not found' });
+
+  let parsed = {};
+  try {
+    parsed = await emailParser.parseThreadForCandidate(thread);
+  } catch (error) {
+    console.error('[onboarding] suggest parse failed:', error.message);
+  }
+  const draft = parsed.draft || {};
+
+  const selectCols = `
+    c.id, c.name, c.email, c.phone, c.stage, c.lifecycle_status,
+    c.rehire_eligible, c.separation_type, c.owner_user,
+    t.name AS track_name, p.name AS position_name, c.updated_at
+  `;
+  const base = `
+    FROM candidates c
+    LEFT JOIN tracks t ON t.id = c.track_id
+    LEFT JOIN positions p ON p.id = c.position_id
+    WHERE c.merged_into_candidate_id IS NULL
+  `;
+
+  const suggestions = [];
+  const seen = new Set();
+  const push = (row, reason, confidence) => {
+    if (!row || seen.has(row.id)) return;
+    seen.add(row.id);
+    suggestions.push({ ...row, suggestionReason: reason, suggestionConfidence: confidence });
+  };
+
+  // 1. Phone-last-10 match (strongest for urphonemessages)
+  const phoneDigits = String(draft.phone || '').replace(/\D/g, '');
+  const last10 = phoneDigits.length >= 10 ? phoneDigits.slice(-10) : '';
+  if (last10) {
+    const byPhone = db.prepare(`
+      SELECT ${selectCols} ${base}
+        AND c.phone IS NOT NULL
+        AND REPLACE(REPLACE(REPLACE(REPLACE(REPLACE(c.phone, '-', ''), ' ', ''), '(', ''), ')', ''), '+', '') LIKE ?
+      ORDER BY c.updated_at DESC LIMIT 3
+    `).all(`%${last10}`);
+    for (const row of byPhone) push(row, `phone match: ${draft.phone}`, 'high');
+  }
+
+  // 2. Exact email match
+  const email = String(draft.email || '').trim().toLowerCase();
+  if (email) {
+    const byEmail = db.prepare(`
+      SELECT ${selectCols} ${base} AND LOWER(c.email) = ? LIMIT 3
+    `).all(email);
+    for (const row of byEmail) push(row, `email match: ${email}`, 'high');
+  }
+
+  // 3. Name tokens (first+last) — only if we still have no strong match
+  const name = String(draft.name || '').trim();
+  if (name && suggestions.length === 0) {
+    const tokens = name.split(/\s+/).filter(t => t.length >= 2);
+    if (tokens.length) {
+      const likeClauses = tokens.map(() => 'LOWER(c.name) LIKE ?').join(' AND ');
+      const params = tokens.map(t => `%${t.toLowerCase()}%`);
+      const byName = db.prepare(`
+        SELECT ${selectCols} ${base} AND (${likeClauses})
+        ORDER BY c.updated_at DESC LIMIT 3
+      `).all(...params);
+      for (const row of byName) push(row, `name match: ${name}`, 'medium');
+    }
+  }
+
+  res.json({
+    threadId,
+    kind: parsed.kind || (parsed.needsAi ? 'job_board' : 'direct'),
+    source: parsed.source,
+    draft,
+    suggestions,
   });
 });
 

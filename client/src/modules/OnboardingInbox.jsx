@@ -7,6 +7,7 @@ import {
 import api from '../api';
 import { useAuth } from '../context/AuthContext';
 import CreateCandidateModal from './CreateCandidateModal';
+import LinkThreadModal from './LinkThreadModal';
 
 const TABS = [
   { key: 'inbox',             label: 'Inbox' },
@@ -94,6 +95,7 @@ export default function OnboardingInbox() {
   const [replySending, setReplySending] = useState(false);
   const [debugOpen, setDebugOpen] = useState(false);
   const [createCandidateOpen, setCreateCandidateOpen] = useState(false);
+  const [linkThreadOpen, setLinkThreadOpen] = useState(false);
   const [templates, setTemplates] = useState([]);
   const [templatesOpen, setTemplatesOpen] = useState(false);
   const streamRef = useRef(null);
@@ -478,9 +480,14 @@ export default function OnboardingInbox() {
                     <Archive size={14} />
                   </button>
                   {thread && !thread.candidateId && (
-                    <button type="button" onClick={() => setCreateCandidateOpen(true)} disabled={busy} title="Create candidate from this thread">
-                      <UserPlus size={14} /> New candidate
-                    </button>
+                    <>
+                      <button type="button" onClick={() => setLinkThreadOpen(true)} disabled={busy} title="Link to an existing candidate">
+                        <Link2 size={14} /> Link
+                      </button>
+                      <button type="button" onClick={() => setCreateCandidateOpen(true)} disabled={busy} title="Create candidate from this thread">
+                        <UserPlus size={14} /> New candidate
+                      </button>
+                    </>
                   )}
                   {thread?.needsReply && (
                     <button type="button" onClick={onMarkHandled} disabled={busy} title="Mark this thread handled (no reply needed)">
@@ -639,6 +646,20 @@ export default function OnboardingInbox() {
             await loadThread(selectedId);
             await loadThreads();
             if (result?.resumeError) setError(`Candidate created, but resume failed: ${result.resumeError}`);
+          }}
+        />
+      )}
+
+      {linkThreadOpen && selectedId && (
+        <LinkThreadModal
+          threadId={selectedId}
+          threadSubject={thread?.subject}
+          onClose={() => setLinkThreadOpen(false)}
+          onLinked={async (result) => {
+            setLinkThreadOpen(false);
+            await loadThread(selectedId);
+            await loadThreads();
+            if (result?.resumeError) setError(`Linked, but resume failed: ${result.resumeError}`);
           }}
         />
       )}

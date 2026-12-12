@@ -230,7 +230,28 @@ function getActionQueue({ trackId, me, ownerFilter } = {}) {
     ORDER BY last_message_at DESC LIMIT 25
   `).all();
 
+  // 8. New applications to review: submitted in last 7 days, still at stage=New
+  const newApplications = db.prepare(`
+    SELECT c.id, c.name, c.email, c.phone, c.stage, c.owner_user,
+           c.knockout_flags_json, s.submitted_at
+    FROM candidates c
+    JOIN tracks t ON t.id = c.track_id
+    JOIN application_submissions s ON s.candidate_id = c.id
+    WHERE c.application_status = 'submitted'
+      AND c.stage = 'New'
+      AND c.merged_into_candidate_id IS NULL
+      AND datetime(s.submitted_at) >= datetime('now', '-7 days')
+      ${clause} ${ownerWhere}
+    GROUP BY c.id
+    ORDER BY s.submitted_at DESC LIMIT 25
+  `).all(...params, ...ownerParams).map(row => {
+    let knockoutCount = 0;
+    try { knockoutCount = (JSON.parse(row.knockout_flags_json || '[]') || []).length; } catch (_) {}
+    return { ...row, knockout_count: knockoutCount };
+  });
+
   return {
+    new_applications: { title: 'New applications to review',   items: newApplications, type: 'new_applications' },
     awaiting_reply:   { title: 'Emails awaiting reply',       items: awaitingReply, type: 'awaiting_reply' },
     new_resumes:      { title: 'New resumes to review',        items: newResumes, type: 'new_resumes' },
     calls_due:        { title: 'Calls due (no attempt 24h+)',  items: callsDue, type: 'calls_due' },
