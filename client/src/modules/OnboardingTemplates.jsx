@@ -1,10 +1,11 @@
 import { useCallback, useEffect, useMemo, useRef, useState } from 'react';
 import {
   Mail, Search, Save, RotateCcw, Send, Eye, History, AlertTriangle,
-  CheckCircle2, Settings as SettingsIcon, Zap,
+  CheckCircle2, Settings as SettingsIcon, Zap, FileText,
 } from 'lucide-react';
 import api from '../api';
 import { useAuth } from '../context/AuthContext';
+import OnboardingForms from './OnboardingForms';
 
 const TRACK_LABELS = { all: 'All tracks', US: 'US', TeamB: 'TeamB' };
 const SEND_MODES = ['auto', 'confirm', 'off'];
@@ -29,7 +30,7 @@ export default function OnboardingTemplates() {
   const isSuperAdmin = user?.role === 'super_admin'
     || (user?.additionalRoles || []).includes('super_admin');
 
-  const [view, setView] = useState('templates'); // templates | triggers
+  const [view, setView] = useState('templates'); // templates | triggers | forms
   const [templates, setTemplates] = useState([]);
   const [triggers, setTriggers] = useState([]);
   const [mergeFields, setMergeFields] = useState([]);
@@ -234,7 +235,16 @@ export default function OnboardingTemplates() {
         >
           <Zap size={13} /> Triggers
         </button>
+        <button
+          type="button"
+          className={view === 'forms' ? 'is-active' : ''}
+          onClick={() => setView('forms')}
+        >
+          <FileText size={13} /> Application forms
+        </button>
       </div>
+
+      {view === 'forms' && <OnboardingForms />}
 
       {error && (
         <div className="onboarding-error" role="alert">
