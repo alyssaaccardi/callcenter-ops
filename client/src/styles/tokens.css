@@ -86,6 +86,30 @@
   --sidebar-w: 240px;
   --sidebar-w-collapsed: 96px;
   --topbar-h: 60px;
+
+  /* ---- Icon sizes ----------------------------------------------------- */
+  /* Use these as the size={} prop value in Lucide icons for consistency.  */
+  --icon-xs: 10px;   /* chip-internal, metadata icons */
+  --icon-sm: 12px;   /* dense UI: buttons, badges, list rows */
+  --icon-md: 14px;   /* default: modal headers, nav tabs, confirm buttons */
+  --icon-lg: 18px;   /* section headers, large CTAs */
+  --icon-xl: 24px;   /* empty-state illustrations */
+
+  /* ---- Alert banners -------------------------------------------------- */
+  /* Semantic aliases so inline alerts don't have to invent their own
+     color scheme each time. Pair bg + border + text.                     */
+  --alert-ok-bg:        var(--ok-050);
+  --alert-ok-border:    var(--ok-100);
+  --alert-ok-text:      var(--ok-700);
+  --alert-warn-bg:      var(--warn-050);
+  --alert-warn-border:  var(--warn-100);
+  --alert-warn-text:    var(--warn-700);
+  --alert-crit-bg:      var(--crit-050);
+  --alert-crit-border:  var(--crit-100);
+  --alert-crit-text:    var(--crit-700);
+  --alert-info-bg:      var(--royal-050);
+  --alert-info-border:  var(--royal-100);
+  --alert-info-text:    var(--royal-700);
 }
 
 body.dark {

@@ -5,6 +5,7 @@ import {
   SlidersHorizontal, Lock,
 } from 'lucide-react';
 import api from '../api';
+import { fmtAbsolute } from '../utils/dates';
 import { useAuth } from '../context/AuthContext';
 import OnboardingForms from './OnboardingForms';
 import OnboardingPreflight from './OnboardingPreflight';
@@ -468,7 +469,7 @@ export default function OnboardingTemplates() {
                       <div key={v.id} className="otpl-version">
                         <div>
                           <strong>v{v.version}</strong>
-                          <div className="otpl-muted">{v.updated_by} · {new Intl.DateTimeFormat('en-US', { timeZone: 'America/New_York', year: 'numeric', month: 'short', day: 'numeric', hour: 'numeric', minute: '2-digit' }).format(new Date(`${v.updated_at.replace(' ', 'T')}Z`))} ET</div>
+                          <div className="otpl-muted">{v.updated_by} · {fmtAbsolute(v.updated_at)}</div>
                           <div className="otpl-muted" style={{ fontSize: 11, marginTop: 2 }}>{v.subject?.slice(0, 80)}</div>
                         </div>
                         <button type="button" onClick={() => onRestore(v.id)} disabled={!isSuperAdmin}>
@@ -523,7 +524,7 @@ export default function OnboardingTemplates() {
                   </td>
                   <td className="otpl-muted" style={{ fontSize: 11 }}>
                     {t.updated_by || '—'}<br />
-                    {t.updated_at && (new Intl.DateTimeFormat('en-US', { timeZone: 'America/New_York', year: 'numeric', month: 'short', day: 'numeric', hour: 'numeric', minute: '2-digit' }).format(new Date(`${t.updated_at.replace(' ', 'T')}Z`)) + ' ET')}
+                    {t.updated_at && fmtAbsolute(t.updated_at)}
                   </td>
                 </tr>
               ))}
