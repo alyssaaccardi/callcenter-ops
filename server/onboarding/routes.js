@@ -63,6 +63,11 @@ function actor(req) {
   return req.user?.email || req.user?.name || 'Unknown user';
 }
 
+const EMAIL_PATTERN = /^[^\s@]+@[^\s@]+\.[^\s@]+$/;
+const PHONE_PATTERN = /^[+\d().\-\s]{7,30}$/;
+function isValidEmail(v)     { return !v || EMAIL_PATTERN.test(String(v).trim()); }
+function isValidPhone(v)     { return !v || PHONE_PATTERN.test(String(v).trim()); }
+
 function isSuperAdmin(req) {
   if (!req.user) return false;
   const roles = [req.user.role, ...(req.user.additionalRoles || [])].filter(Boolean);
@@ -292,6 +297,12 @@ router.patch('/candidates/:id', (req, res) => {
   if (!candidate) return res.status(404).json({ error: 'Candidate not found' });
 
   const { name, email, phone, trackId, positionId } = req.body || {};
+  if (typeof email === 'string' && email.trim() && !isValidEmail(email)) {
+    return res.status(400).json({ error: 'Invalid email format', field: 'email' });
+  }
+  if (typeof phone === 'string' && phone.trim() && !isValidPhone(phone)) {
+    return res.status(400).json({ error: 'Invalid phone format', field: 'phone' });
+  }
   const fields = [];
   const values = [];
   if (typeof name === 'string' && name.trim()) { fields.push('name = ?'); values.push(name.trim()); }
@@ -1014,6 +1025,12 @@ router.post('/candidates', (req, res) => {
   if (!track || !position) return res.status(400).json({ error: 'Select a valid track and position' });
   if (typeof email !== 'string' || typeof phone !== 'string') {
     return res.status(400).json({ error: 'Email and phone must be text values' });
+  }
+  if (email.trim() && !isValidEmail(email)) {
+    return res.status(400).json({ error: 'Invalid email format', field: 'email' });
+  }
+  if (phone.trim() && !isValidPhone(phone)) {
+    return res.status(400).json({ error: 'Invalid phone format', field: 'phone' });
   }
 
   const user = actor(req);

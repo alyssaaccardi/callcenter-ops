@@ -38,8 +38,11 @@ const SCOPES = [
 
 const CLIENT_ID = process.env.GOOGLE_CLIENT_ID || '';
 const CLIENT_SECRET = process.env.GOOGLE_CLIENT_SECRET || '';
-const CALLBACK_URL = process.env.ONBOARDING_GMAIL_CALLBACK_URL
-  || 'http://localhost:3001/api/onboarding/gmail/callback';
+const _CALLBACK_FALLBACK = 'http://localhost:3001/api/onboarding/gmail/callback';
+const CALLBACK_URL = process.env.ONBOARDING_GMAIL_CALLBACK_URL || _CALLBACK_FALLBACK;
+if (!process.env.ONBOARDING_GMAIL_CALLBACK_URL && process.env.NODE_ENV === 'production') {
+  console.error('[onboarding/gmail] FATAL: ONBOARDING_GMAIL_CALLBACK_URL is not set in production. Falling back to localhost will break OAuth. Set the env var and restart.');
+}
 const SHARED_MAILBOX = (process.env.ONBOARDING_SHARED_MAILBOX || '').toLowerCase();
 const DEV_EMAIL_OVERRIDE = (process.env.ONBOARDING_DEV_EMAIL_OVERRIDE || '').trim();
 

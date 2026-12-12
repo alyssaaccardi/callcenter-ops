@@ -127,7 +127,8 @@ export default function OnboardingInbox() {
       setThread(data.thread);
       if (data.thread?.unread) {
         void api.post(`/api/onboarding/inbox/threads/${encodeURIComponent(threadId)}/read`)
-          .then(() => loadThreads());
+          .then(() => loadThreads())
+          .catch(err => console.warn('[inbox] mark-read failed:', err?.response?.data?.error || err?.message));
       }
     } catch (requestError) {
       setError(requestError.response?.data?.error || 'Could not load thread.');
