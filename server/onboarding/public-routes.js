@@ -50,11 +50,12 @@ const upload = multer({
 
 // ─── S3 client (reuses iDrive e2 creds) ──────────────────────────────────────
 const S3_ENDPOINT = process.env.IDRIVE_E2_ENDPOINT || '';
-const S3_BUCKET   = process.env.IDRIVE_E2_BUCKET || '';
+const S3_BUCKET   = process.env.ONBOARDING_S3_BUCKET || process.env.IDRIVE_E2_BUCKET || '';
 const S3_REGION   = process.env.IDRIVE_E2_REGION || 'us-east-1';
 const S3_KEY      = process.env.IDRIVE_E2_ACCESS_KEY_ID || '';
 const S3_SECRET   = process.env.IDRIVE_E2_SECRET_ACCESS_KEY || '';
-const S3_PREFIX   = 'onboarding/applications/';
+const S3_ROOT     = (process.env.ONBOARDING_S3_ROOT_PREFIX || 'onboarding/').replace(/\/?$/, '/');
+const S3_PREFIX   = `${S3_ROOT}applications/`;
 let s3Client = null;
 function s3() {
   if (!s3Client) {

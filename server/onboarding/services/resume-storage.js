@@ -7,10 +7,15 @@ const { S3Client, PutObjectCommand, GetObjectCommand } = require('@aws-sdk/clien
 
 const ENDPOINT = process.env.IDRIVE_E2_ENDPOINT || '';
 const REGION   = process.env.IDRIVE_E2_REGION || 'us-east-1';
-const BUCKET   = process.env.IDRIVE_E2_BUCKET || '';
+// Onboarding can override just the bucket if the IAM key is scoped to a
+// different one from the call-recordings archive.
+const BUCKET   = process.env.ONBOARDING_S3_BUCKET || process.env.IDRIVE_E2_BUCKET || '';
 const ACCESS   = process.env.IDRIVE_E2_ACCESS_KEY_ID || '';
 const SECRET   = process.env.IDRIVE_E2_SECRET_ACCESS_KEY || '';
-const PREFIX   = 'onboarding/resumes/';
+// Root prefix is configurable so you can point onboarding at any sub-path
+// the existing key already has write permission on.
+const ROOT     = (process.env.ONBOARDING_S3_ROOT_PREFIX || 'onboarding/').replace(/\/?$/, '/');
+const PREFIX   = `${ROOT}resumes/`;
 
 let s3Client = null;
 

@@ -198,6 +198,10 @@ Pre-flight checks `S3 write test` and `Nightly backup` fail with "Access
 Denied" when the IAM key scoped to `IDRIVE_E2_ACCESS_KEY_ID` doesn't have
 `PutObject` + `DeleteObject` on the bucket under `onboarding/*`.
 
+### Two fixes — pick one
+
+**Option A — fix the IAM policy (recommended if you have console access):**
+
 Attach this policy to the IAM user in iDrive e2 → Access Keys → Edit
 permissions (JSON):
 
@@ -226,9 +230,25 @@ permissions (JSON):
 Replace `YOUR_BUCKET` with the value of `IDRIVE_E2_BUCKET` in prod `.env`.
 Save, then re-run pre-flight — both checks flip green within seconds.
 
-If the existing IAM user is locked down to a different prefix (e.g.
-`call-recordings/`) and you can't broaden it, create a NEW IAM user scoped
-to the policy above, then add overriding env vars to prod `.env`:
+**Option B — repoint onboarding at a bucket/prefix the key already writes to:**
+
+If broadening the IAM policy isn't possible, override just the onboarding
+storage location in prod `.env`:
+
+```ini
+# Either or both; omit to inherit from IDRIVE_E2_*
+ONBOARDING_S3_BUCKET=some-other-bucket            # defaults to IDRIVE_E2_BUCKET
+ONBOARDING_S3_ROOT_PREFIX=call-recordings/onboarding/  # defaults to 'onboarding/'
+```
+
+`resume-storage.js`, `backup.js`, and the public application upload route
+all read from these with `IDRIVE_E2_*` as the fallback. The sub-paths under
+root (`resumes/`, `backups/`, `applications/`) are preserved. Preflight
+tests the actual bucket+prefix in use and reports it in the detail line.
+
+**Option C — dedicated onboarding IAM key** (if you want strict separation
+and don't want to change the bucket). Create a new IAM user scoped to the
+Option A policy, then add overriding env vars to prod `.env`:
 
 ```ini
 # Dedicated onboarding IAM key

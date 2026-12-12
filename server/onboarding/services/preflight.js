@@ -85,18 +85,22 @@ async function run() {
         },
         forcePathStyle: true,
       });
-      const key = `onboarding/preflight-${crypto.randomBytes(4).toString('hex')}.txt`;
+      const bucket = process.env.ONBOARDING_S3_BUCKET || process.env.IDRIVE_E2_BUCKET;
+      const root   = (process.env.ONBOARDING_S3_ROOT_PREFIX || 'onboarding/').replace(/\/?$/, '/');
+      const key = `${root}preflight-${crypto.randomBytes(4).toString('hex')}.txt`;
       await client.send(new PutObjectCommand({
-        Bucket: process.env.IDRIVE_E2_BUCKET, Key: key,
+        Bucket: bucket, Key: key,
         Body: Buffer.from('preflight'), ContentType: 'text/plain',
       }));
-      await client.send(new DeleteObjectCommand({ Bucket: process.env.IDRIVE_E2_BUCKET, Key: key }));
-      add('S3 write test', true, `PUT + DELETE on ${process.env.IDRIVE_E2_BUCKET}/${key}`);
+      await client.send(new DeleteObjectCommand({ Bucket: bucket, Key: key }));
+      add('S3 write test', true, `PUT + DELETE on ${bucket}/${key}`);
     }
   } catch (error) {
     const msg = error.message || String(error);
+    const bucket = process.env.ONBOARDING_S3_BUCKET || process.env.IDRIVE_E2_BUCKET;
+    const root   = (process.env.ONBOARDING_S3_ROOT_PREFIX || 'onboarding/').replace(/\/?$/, '/');
     const hint = /access denied/i.test(msg)
-      ? ` — iDrive e2 IAM key needs s3:PutObject + s3:DeleteObject on bucket "${process.env.IDRIVE_E2_BUCKET}" under prefix "onboarding/*". See docs/onboarding-deploy.md § 8 for the exact policy JSON.`
+      ? ` — IAM key needs s3:PutObject + s3:DeleteObject on bucket "${bucket}" under prefix "${root}*". Either grant it (runbook § 8) OR set ONBOARDING_S3_BUCKET / ONBOARDING_S3_ROOT_PREFIX in .env to a bucket+prefix the key can already write to.`
       : '';
     add('S3 write test', false, msg + hint);
   }

@@ -11,12 +11,13 @@ const { S3Client, PutObjectCommand, ListObjectsV2Command, DeleteObjectCommand } 
 const notifications = require('./notifications');
 let gmailModule = null;
 
-const BUCKET   = process.env.IDRIVE_E2_BUCKET || '';
+const BUCKET   = process.env.ONBOARDING_S3_BUCKET || process.env.IDRIVE_E2_BUCKET || '';
 const ENDPOINT = process.env.IDRIVE_E2_ENDPOINT || '';
 const REGION   = process.env.IDRIVE_E2_REGION || 'us-east-1';
 const ACCESS   = process.env.IDRIVE_E2_ACCESS_KEY_ID || '';
 const SECRET   = process.env.IDRIVE_E2_SECRET_ACCESS_KEY || '';
-const PREFIX   = 'onboarding/backups/';
+const ROOT     = (process.env.ONBOARDING_S3_ROOT_PREFIX || 'onboarding/').replace(/\/?$/, '/');
+const PREFIX   = `${ROOT}backups/`;
 const RETAIN   = 30;
 const INTERVAL_MS = 24 * 60 * 60 * 1000;
 
