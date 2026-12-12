@@ -93,6 +93,7 @@ const TRIGGER_DEFAULTS = [
 // of an edit form.
 const COMPOSER_MANAGED_KEYS = new Set([
   'interview_invite',
+  'interview_reschedule',
   'training_day1',
   'training_day2',
   'passed_training',

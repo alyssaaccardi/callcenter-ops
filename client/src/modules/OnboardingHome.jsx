@@ -267,8 +267,7 @@ export default function OnboardingHome({ onOpenCandidate, onNavigate }) {
   const [alerts, setAlerts] = useState(null);
   const [queue, setQueue] = useState(null);
   const [today, setToday] = useState(null);
-  const [reports, setReports] = useState({});
-  const [reportsLoading, setReportsLoading] = useState(false);
+  // Reports have moved to the "How are we doing?" tab (OnboardingReports.jsx).
   const [lastRefresh, setLastRefresh] = useState(null);
   const streamRef = useRef(null);
 
@@ -293,24 +292,7 @@ export default function OnboardingHome({ onOpenCandidate, onNavigate }) {
     }
   }, [params.trackId, owner]);
 
-  const loadReports = useCallback(async () => {
-    setReportsLoading(true);
-    try {
-      const pairs = await Promise.all(
-        REPORTS.map(r =>
-          api.get(`/api/onboarding/home/reports/${r.key}`, { params })
-            .then(res => [r.key, res.data])
-            .catch(err => [r.key, { error: err?.response?.data?.error || err?.message }])
-        )
-      );
-      setReports(Object.fromEntries(pairs));
-    } finally {
-      setReportsLoading(false);
-    }
-  }, [params]);
-
   useEffect(() => { void loadLight(); }, [loadLight]);
-  useEffect(() => { void loadReports(); }, [loadReports]);
 
   // Live refresh via SSE for the alerts + queue + today sections
   useEffect(() => {
@@ -326,14 +308,6 @@ export default function OnboardingHome({ onOpenCandidate, onNavigate }) {
       await api.post(`/api/onboarding/candidates/${candidateId}/claim`);
       await loadLight();
     } catch (err) { console.warn('[home] claim failed', err); }
-  }
-
-  function exportCsv(reportKey) {
-    const qs = new URLSearchParams();
-    if (params.trackId) qs.set('trackId', params.trackId);
-    if (params.dateFrom) qs.set('dateFrom', params.dateFrom);
-    if (params.dateTo) qs.set('dateTo', params.dateTo);
-    window.location.href = `/api/onboarding/home/reports/${reportKey}/export.csv?${qs.toString()}`;
   }
 
   function handleQueueItemClick(groupType, item) {
@@ -367,8 +341,8 @@ export default function OnboardingHome({ onOpenCandidate, onNavigate }) {
           </label>
         </div>
         <div className="hb-toolbar-group">
-          <button type="button" onClick={() => { void loadLight(); void loadReports(); }}>
-            <RefreshCw size={12} className={reportsLoading ? 'spin' : ''} /> Refresh
+          <button type="button" onClick={() => { void loadLight(); }}>
+            <RefreshCw size={12} /> Refresh
           </button>
           {lastRefresh && (
             <span className="hb-muted">updated {fmtRelative(lastRefresh.toISOString())}</span>
@@ -534,33 +508,6 @@ export default function OnboardingHome({ onOpenCandidate, onNavigate }) {
         </section>
       </div>
 
-      {/* Reports grid */}
-      <header className="hb-section-head" style={{ marginTop: 28 }}>
-        <div>
-          <h2><TrendingUp size={16} style={{ verticalAlign: 'middle', marginRight: 6 }} />How are we doing</h2>
-          <div className="hb-muted">{dateFrom} to {dateTo}{trackId !== 'all' ? ` · ${trackId}` : ''}</div>
-        </div>
-      </header>
-
-      <div className="hb-reports-grid">
-        {REPORTS.map(({ key, title }) => {
-          const data = reports[key];
-          const R = REPORT_RENDERERS[key];
-          return (
-            <div key={key} className="hb-report-card">
-              <header className="hb-report-head">
-                <strong>{title}</strong>
-                <button type="button" className="hb-icon-btn" onClick={() => exportCsv(key)} title="Export CSV">
-                  <Download size={12} />
-                </button>
-              </header>
-              {!data && <div className="hb-muted">Loading…</div>}
-              {data?.error && <div className="hb-muted hb-err">Report failed: {data.error}</div>}
-              {data && !data.error && R && <R data={data} />}
-            </div>
-          );
-        })}
-      </div>
     </div>
   );
 }

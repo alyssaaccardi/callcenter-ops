@@ -12,11 +12,11 @@ import LogCallModal from './LogCallModal';
 import FollowUpModal from './FollowUpModal';
 import SeparationModal from './SeparationModal';
 import StageTriggerEmailModal from './StageTriggerEmailModal';
-import TrainingSessionModal from './TrainingSessionModal';
 import TrainingTransitionModal from './TrainingTransitionModal';
 import OnboardingTraining from './OnboardingTraining';
 import OnboardingHome from './OnboardingHome';
-import { Headset, Home, LayoutGrid, Table as TableIcon } from 'lucide-react';
+import OnboardingReports from './OnboardingReports';
+import { Headset, Home, LayoutGrid, Table as TableIcon, TrendingUp } from 'lucide-react';
 import { fmtRelative } from '../utils/dates';
 import OnboardingPeople from './OnboardingPeople';
 import OnboardingTemplates from './OnboardingTemplates';
@@ -170,7 +170,6 @@ export default function OnboardingBoard() {
   const [separationTarget, setSeparationTarget] = useState(null);
   const [stageTriggerTarget, setStageTriggerTarget] = useState(null); // { candidate, triggerKey, headline }
   const [triggers, setTriggers] = useState({});
-  const [trainingTarget, setTrainingTarget] = useState(null);
   const [trainingTransitionTarget, setTrainingTransitionTarget] = useState(null);
   const [envFlags, setEnvFlags] = useState({ jobsEnabled: true });
   const [view, setView] = useState('home');
@@ -413,6 +412,15 @@ export default function OnboardingBoard() {
             <button
               type="button"
               role="tab"
+              aria-selected={view === 'reports'}
+              className={view === 'reports' ? 'active' : ''}
+              onClick={() => setView('reports')}
+            >
+              <TrendingUp size={14} /> How are we doing?
+            </button>
+            <button
+              type="button"
+              role="tab"
               aria-selected={view === 'calendar'}
               className={view === 'calendar' ? 'active' : ''}
               onClick={() => setView('calendar')}
@@ -503,6 +511,8 @@ export default function OnboardingBoard() {
           onOpenCandidate={(id) => setDrawerCandidateId(id)}
           onNavigate={setView}
         />
+      ) : view === 'reports' ? (
+        <OnboardingReports />
       ) : view === 'calendar' ? (
         <OnboardingCalendar />
       ) : view === 'inbox' ? (
@@ -805,17 +815,6 @@ export default function OnboardingBoard() {
           candidate={separationTarget}
           onClose={() => setSeparationTarget(null)}
           onDone={() => { setSeparationTarget(null); void loadBoard(); }}
-        />
-      )}
-
-      {trainingTarget && (
-        <TrainingSessionModal
-          candidate={trainingTarget}
-          onClose={() => setTrainingTarget(null)}
-          onEnrolled={async () => {
-            setTrainingTarget(null);
-            await loadBoard();
-          }}
         />
       )}
 

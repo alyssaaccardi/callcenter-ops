@@ -102,6 +102,7 @@ export default function InterviewModal({ candidate, interview, onClose, onComple
   );
   const [subject, setSubject] = useState('');
   const [body, setBody] = useState('');
+  const [previewHtml, setPreviewHtml] = useState('');
   const [busy, setBusy] = useState(false);
   const [error, setError] = useState('');
   const [result, setResult] = useState(null);
@@ -155,11 +156,13 @@ export default function InterviewModal({ candidate, interview, onClose, onComple
           interviewerEmail: form.interviewerEmail,
           inviteCandidate: form.inviteCandidate,
           notes: form.notes,
+          mode: isReschedule ? 'reschedule' : 'invite',
         },
       );
       setRecipientEmail(data.to || candidate.email || '');
       setSubject(data.subject || '');
-      setBody(data.body || '');
+      setBody(data.text || data.body || '');
+      setPreviewHtml(data.html || '');
       setStep('preview');
     } catch (requestError) {
       setError(requestError.response?.data?.error || 'Could not generate preview.');
@@ -173,10 +176,7 @@ export default function InterviewModal({ candidate, interview, onClose, onComple
       setError('Recipient email is required');
       return;
     }
-    if (!subject.trim() || !body.trim()) {
-      setError('Subject and body are required');
-      return;
-    }
+    // subject/body are composer-generated; no client validation needed.
     setError('');
     setBusy(true);
     try {
@@ -342,30 +342,24 @@ export default function InterviewModal({ candidate, interview, onClose, onComple
         {step === 'preview' && (
           <>
             <div className="interview-modal-step">Step 2 of 2 · Email preview</div>
-            <label>To
-              <input
-                type="email"
-                value={recipientEmail}
-                onChange={e => setRecipientEmail(e.target.value)}
-              />
-            </label>
-            <label>Subject
-              <input
-                type="text"
-                value={subject}
-                onChange={e => setSubject(e.target.value)}
-              />
-            </label>
-            <label>Body
-              <textarea
-                rows={12}
-                value={body}
-                onChange={e => setBody(e.target.value)}
-                style={{ fontFamily: 'var(--font-mono)', fontSize: 12 }}
-              />
-            </label>
+            <div className="ttm-preview-meta">
+              <div><strong>Subject:</strong> {subject}</div>
+              <div><strong>To:</strong> {recipientEmail}</div>
+            </div>
+            {previewHtml ? (
+              <div className="ttm-preview-frame">
+                <iframe
+                  title="Interview email preview"
+                  srcDoc={previewHtml}
+                  sandbox=""
+                  style={{ width: '100%', height: 480, border: 0, background: '#F4F5F7', borderRadius: 8 }}
+                />
+              </div>
+            ) : (
+              <textarea readOnly rows={10} value={body} style={{ fontFamily: 'var(--font-mono)', fontSize: 12 }} />
+            )}
             <p className="interview-modal-hint">
-              <Video size={12} /> The real Google Meet link replaces <code>{'{{meet_link}}'}</code> when you confirm.
+              <Video size={12} /> {isReschedule ? 'The existing Google Meet link is preserved.' : 'The Google Meet link is generated when you confirm.'}
             </p>
             <footer>
               <button type="button" className="onboarding-cancel" onClick={() => setStep('schedule')} disabled={busy}>

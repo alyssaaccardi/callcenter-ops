@@ -2888,7 +2888,7 @@ function validateInterviewInput(body) {
   return { start, end, durationMin, interviewerEmail, interviewer, notes, inviteCandidate };
 }
 
-router.post('/candidates/:id/interview/preview', (req, res) => {
+router.post('/candidates/:id/interview/preview', async (req, res) => {
   const candidateId = Number(req.params.id);
   if (!Number.isInteger(candidateId)) return res.status(400).json({ error: 'Invalid candidate id' });
   const candidate = fetchCandidate(candidateId);
@@ -2897,22 +2897,56 @@ router.post('/candidates/:id/interview/preview', (req, res) => {
   const parsed = validateInterviewInput(req.body);
   if (parsed.error) return res.status(400).json({ error: parsed.error });
 
-  const template = templates.getTemplate('interview_set');
-  const merge = templates.buildInterviewMerge({
-    candidate,
-    start: parsed.start,
-    durationMin: parsed.durationMin,
-    interviewer: parsed.interviewer,
-    notes: parsed.notes,
-    meetLink: null,
-    applicationBaseUrl: APPLICATION_BASE_URL,
-  });
+  const mode = req.body?.mode === 'reschedule' ? 'reschedule' : 'invite';
+  const composerKey = mode === 'reschedule' ? 'interview_reschedule' : 'interview_invite';
 
-  res.json({
-    to: candidate.email || '',
-    subject: templates.render(template.subject, merge),
-    body: templates.render(template.body, merge),
-  });
+  // Use the existing interview's meet_link for reschedule preview so the
+  // candidate sees the real link they'll use.
+  let existingMeetLink = null;
+  if (mode === 'reschedule') {
+    const row = db.prepare(`
+      SELECT meet_link FROM interviews WHERE candidate_id = ? AND status = 'scheduled'
+      ORDER BY id DESC LIMIT 1
+    `).get(candidateId);
+    existingMeetLink = row?.meet_link || null;
+  }
+
+  const usersFile = (() => { try { return JSON.parse(fs.readFileSync(USERS_FILE, 'utf8')); } catch (_) { return {}; } })();
+  const trackSettings = (() => {
+    try {
+      const row = db.prepare("SELECT value FROM settings WHERE key = 'track_settings_json'").get();
+      const map = JSON.parse(row?.value || '{}');
+      return map[candidate.track] || map.US;
+    } catch (_) { return null; }
+  })();
+
+  try {
+    const ctx = compose.buildContext({
+      candidate,
+      user: actor(req),
+      usersFile,
+      trackSettings,
+      applicationBaseUrl: APPLICATION_BASE_URL,
+      interview: {
+        start: parsed.start,
+        end:   parsed.end,
+        interviewer_name: parsed.interviewer.name,
+        meet_link: existingMeetLink || 'https://meet.google.com/pending-at-send-time',
+        duration_min: parsed.durationMin,
+      },
+    });
+    const result = await compose.composeByKey(composerKey, ctx);
+    res.json({
+      to: candidate.email || '',
+      subject: result.subject,
+      html:    result.html,
+      text:    result.text,
+      mode,
+    });
+  } catch (error) {
+    console.error('[onboarding] interview preview failed:', error.message);
+    res.status(500).json({ error: error.message || 'Could not render preview' });
+  }
 });
 
 router.post('/candidates/:id/interview', async (req, res) => {
@@ -2941,7 +2975,8 @@ router.post('/candidates/:id/interview', async (req, res) => {
   const subject = typeof req.body?.subject === 'string' ? req.body.subject.trim() : '';
   const bodyText = typeof req.body?.body === 'string' ? req.body.body : '';
   if (!recipientEmail) return res.status(400).json({ error: 'Candidate email is required to send the invite' });
-  if (!subject || !bodyText) return res.status(400).json({ error: 'Email subject and body are required' });
+  // subject/body no longer required — the composer owns both. Kept in the payload
+  // only for the (deprecated) preview-edit UX; server ignores them for interview sends.
 
   const user = actor(req);
 
@@ -2962,19 +2997,42 @@ router.post('/candidates/:id/interview', async (req, res) => {
     return res.status(502).json({ error: 'Could not create the calendar event. Try again.' });
   }
 
-  const renderedBody = bodyText.replace(/\{\{\s*meet_link\s*\}\}/gi, meetLink);
+  // Compose the branded invite with the real Meet link. Ignore any
+  // client-sent body (older UI sent plain text); the composer is the source
+  // of truth. Keep client-sent subject only as a fallback.
   let emailMessageId = null;
   let emailError = null;
   try {
-    const interviewInviteTemplate = templates.getTemplate('interview_invite');
+    const usersFile = (() => { try { return JSON.parse(fs.readFileSync(USERS_FILE, 'utf8')); } catch (_) { return {}; } })();
+    const trackSettings = (() => {
+      try {
+        const row = db.prepare("SELECT value FROM settings WHERE key = 'track_settings_json'").get();
+        const map = JSON.parse(row?.value || '{}');
+        return map[candidate.track] || map.US;
+      } catch (_) { return null; }
+    })();
+    const ctx = compose.buildContext({
+      candidate,
+      user: actor(req),
+      usersFile,
+      trackSettings,
+      applicationBaseUrl: APPLICATION_BASE_URL,
+      interview: {
+        start: parsed.start, end: parsed.end,
+        interviewer_name: parsed.interviewer.name,
+        meet_link: meetLink,
+        duration_min: parsed.durationMin,
+      },
+    });
+    const result = await compose.composeByKey('interview_invite', ctx);
     const sent = await gmail.sendCompose({
       to: recipientEmail,
-      subject,
-      body: renderedBody,
+      subject: result.subject,
+      html:    result.html,
+      plainBody: result.text,
       sentByUser: actor(req),
       candidateId,
       templateKey: 'interview_invite',
-      templateVersion: interviewInviteTemplate?.version || null,
     });
     emailMessageId = sent.messageId;
   } catch (error) {
@@ -3053,7 +3111,8 @@ router.patch('/interviews/:id', async (req, res) => {
   const subject = typeof req.body?.subject === 'string' ? req.body.subject.trim() : '';
   const bodyText = typeof req.body?.body === 'string' ? req.body.body : '';
   if (!recipientEmail) return res.status(400).json({ error: 'Candidate email is required to send the update' });
-  if (!subject || !bodyText) return res.status(400).json({ error: 'Email subject and body are required' });
+  // subject/body no longer required — the composer owns both. Kept in the payload
+  // only for the (deprecated) preview-edit UX; server ignores them for interview sends.
 
   const user = actor(req);
 
@@ -3071,19 +3130,40 @@ router.patch('/interviews/:id', async (req, res) => {
     return res.status(502).json({ error: 'Could not update the calendar event. Try again.' });
   }
 
-  const renderedBody = bodyText.replace(/\{\{\s*meet_link\s*\}\}/gi, interview.meet_link || '');
+  // Compose the branded reschedule with the existing Meet link (preserved).
   let emailMessageId = null;
   let emailError = null;
   try {
-    const rescheduleTemplate = templates.getTemplate('interview_reschedule');
+    const usersFile = (() => { try { return JSON.parse(fs.readFileSync(USERS_FILE, 'utf8')); } catch (_) { return {}; } })();
+    const trackSettings = (() => {
+      try {
+        const row = db.prepare("SELECT value FROM settings WHERE key = 'track_settings_json'").get();
+        const map = JSON.parse(row?.value || '{}');
+        return map[candidate.track] || map.US;
+      } catch (_) { return null; }
+    })();
+    const ctx = compose.buildContext({
+      candidate,
+      user: actor(req),
+      usersFile,
+      trackSettings,
+      applicationBaseUrl: APPLICATION_BASE_URL,
+      interview: {
+        start: parsed.start, end: parsed.end,
+        interviewer_name: parsed.interviewer.name,
+        meet_link: interview.meet_link,
+        duration_min: parsed.durationMin,
+      },
+    });
+    const result = await compose.composeByKey('interview_reschedule', ctx);
     const sent = await gmail.sendCompose({
       to: recipientEmail,
-      subject,
-      body: renderedBody,
+      subject: result.subject,
+      html:    result.html,
+      plainBody: result.text,
       sentByUser: actor(req),
       candidateId: interview.candidate_id,
       templateKey: 'interview_reschedule',
-      templateVersion: rescheduleTemplate?.version || null,
     });
     emailMessageId = sent.messageId;
   } catch (error) {

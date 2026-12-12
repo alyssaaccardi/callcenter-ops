@@ -323,9 +323,61 @@ async function passedTraining(ctx) {
   return { subject, html, text, errors };
 }
 
+// ───────────────────────────────────────────────────────────────────────────
+// 5) interview_reschedule
+// ───────────────────────────────────────────────────────────────────────────
+async function interviewReschedule(ctx, { calendarGoogle, calendarIcs } = {}) {
+  assertMerge(ctx, [
+    'first_name', 'position', 'interview_date', 'interview_time', 'duration',
+    'interviewer_name', 'meet_link', 'sender_name',
+  ]);
+
+  const subject = `Your interview with Ring Savvy Inc. — rescheduled to ${ctx.interview_date}`;
+  const sections = [
+    L.hero(`${ctx.position} · Interview rescheduled`, 'New time for your interview'),
+    L.greeting(ctx.first_name,
+      `Your interview with Ring Savvy Inc. has been rescheduled. The new details are below — the Google Meet link is the same.`),
+    L.detailsCard('New interview details', [
+      { icon: '📅', label: 'Date',        value: ctx.interview_date },
+      { icon: '⏰', label: 'Time',        value: joinTimeLabel(ctx.interview_time) },
+      { icon: '⏳', label: 'Length',      value: `${ctx.duration} minutes` },
+      { icon: '💼', label: 'Position',    value: ctx.position },
+      { icon: '🧑‍💼', label: 'Interviewer', value: ctx.interviewer_name },
+    ]),
+    L.primaryButton({
+      text: 'Join Google Meet',
+      href: ctx.meet_link,
+      calendarGoogle, calendarIcs,
+    }),
+    L.paragraph(`If this new time doesn't work, just reply and we'll find another one that fits your schedule.`),
+    L.signature(ctx.sender_name, ctx.sender_title),
+  ];
+
+  const { html, errors } = await L.renderEmail(sections);
+  const text = L.renderPlainText({
+    eyebrow: `${ctx.position} · Interview rescheduled`,
+    headline: 'New time for your interview',
+    greetingTo: ctx.first_name,
+    intro: `Your interview with Ring Savvy Inc. has been rescheduled. The new details are below — the Google Meet link is the same.`,
+    details: [
+      { label: 'Date', value: ctx.interview_date },
+      { label: 'Time', value: joinTimeLabel(ctx.interview_time) },
+      { label: 'Length', value: `${ctx.duration} minutes` },
+      { label: 'Position', value: ctx.position },
+      { label: 'Interviewer', value: ctx.interviewer_name },
+    ],
+    buttons: [{ text: 'Join Google Meet', href: ctx.meet_link }],
+    closing: `If this new time doesn't work, just reply and we'll find another one.`,
+    signatureName: ctx.sender_name,
+  });
+
+  return { subject, html, text, errors };
+}
+
 module.exports = {
-  interview_invite: interviewInvite,
-  training_day1:    trainingDay1,
-  training_day2:    trainingDay2,
-  passed_training:  passedTraining,
+  interview_invite:      interviewInvite,
+  interview_reschedule:  interviewReschedule,
+  training_day1:         trainingDay1,
+  training_day2:         trainingDay2,
+  passed_training:       passedTraining,
 };
