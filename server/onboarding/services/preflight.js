@@ -94,7 +94,11 @@ async function run() {
       add('S3 write test', true, `PUT + DELETE on ${process.env.IDRIVE_E2_BUCKET}/${key}`);
     }
   } catch (error) {
-    add('S3 write test', false, error.message);
+    const msg = error.message || String(error);
+    const hint = /access denied/i.test(msg)
+      ? ` — iDrive e2 IAM key needs s3:PutObject + s3:DeleteObject on bucket "${process.env.IDRIVE_E2_BUCKET}" under prefix "onboarding/*". See docs/onboarding-deploy.md § 8 for the exact policy JSON.`
+      : '';
+    add('S3 write test', false, msg + hint);
   }
 
   // 7. Backup last run

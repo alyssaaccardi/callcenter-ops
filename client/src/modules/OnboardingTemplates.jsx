@@ -1,11 +1,13 @@
 import { useCallback, useEffect, useMemo, useRef, useState } from 'react';
 import {
   Mail, Search, Save, RotateCcw, Send, Eye, History, AlertTriangle,
-  CheckCircle2, Settings as SettingsIcon, Zap, FileText,
+  CheckCircle2, Settings as SettingsIcon, Zap, FileText, ShieldCheck, UserCog,
 } from 'lucide-react';
 import api from '../api';
 import { useAuth } from '../context/AuthContext';
 import OnboardingForms from './OnboardingForms';
+import OnboardingPreflight from './OnboardingPreflight';
+import OnboardingRoleGrants from './OnboardingRoleGrants';
 
 const TRACK_LABELS = { all: 'All tracks', US: 'US', TeamB: 'TeamB' };
 const SEND_MODES = ['auto', 'confirm', 'off'];
@@ -242,9 +244,25 @@ export default function OnboardingTemplates() {
         >
           <FileText size={13} /> Application forms
         </button>
+        <button
+          type="button"
+          className={view === 'preflight' ? 'is-active' : ''}
+          onClick={() => setView('preflight')}
+        >
+          <ShieldCheck size={13} /> Pre-flight
+        </button>
+        <button
+          type="button"
+          className={view === 'users' ? 'is-active' : ''}
+          onClick={() => setView('users')}
+        >
+          <UserCog size={13} /> Users
+        </button>
       </div>
 
       {view === 'forms' && <OnboardingForms />}
+      {view === 'preflight' && <OnboardingPreflight />}
+      {view === 'users' && <OnboardingRoleGrants />}
 
       {error && (
         <div className="onboarding-error" role="alert">

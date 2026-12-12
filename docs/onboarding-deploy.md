@@ -192,7 +192,51 @@ activity_log, and the Gmail/Calendar API error in PM2 logs (`pm2 logs ccops
 - **Reprioritize application sections**: Settings → Application forms →
   select the US / Telephone Operator form → up/down arrows → Save.
 
-## 8. Known deferrals
+## 8. iDrive e2 IAM policy for Onboarding uploads + backups
+
+Pre-flight checks `S3 write test` and `Nightly backup` fail with "Access
+Denied" when the IAM key scoped to `IDRIVE_E2_ACCESS_KEY_ID` doesn't have
+`PutObject` + `DeleteObject` on the bucket under `onboarding/*`.
+
+Attach this policy to the IAM user in iDrive e2 → Access Keys → Edit
+permissions (JSON):
+
+```json
+{
+  "Version": "2012-10-17",
+  "Statement": [
+    {
+      "Sid": "OnboardingReadWrite",
+      "Effect": "Allow",
+      "Action": [
+        "s3:PutObject",
+        "s3:GetObject",
+        "s3:DeleteObject",
+        "s3:ListBucket"
+      ],
+      "Resource": [
+        "arn:aws:s3:::YOUR_BUCKET",
+        "arn:aws:s3:::YOUR_BUCKET/onboarding/*"
+      ]
+    }
+  ]
+}
+```
+
+Replace `YOUR_BUCKET` with the value of `IDRIVE_E2_BUCKET` in prod `.env`.
+Save, then re-run pre-flight — both checks flip green within seconds.
+
+If the existing IAM user is locked down to a different prefix (e.g.
+`call-recordings/`) and you can't broaden it, create a NEW IAM user scoped
+to the policy above, then add overriding env vars to prod `.env`:
+
+```ini
+# Dedicated onboarding IAM key
+IDRIVE_E2_ACCESS_KEY_ID=<new-key>
+IDRIVE_E2_SECRET_ACCESS_KEY=<new-secret>
+```
+
+## 9. Known deferrals
 
 - No visible rich-text WYSIWYG in template editor (plain textarea, HTML
   allowed). Preview renders what candidates will see.

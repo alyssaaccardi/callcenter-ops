@@ -12,6 +12,9 @@ import LogCallModal from './LogCallModal';
 import FollowUpModal from './FollowUpModal';
 import SeparationModal from './SeparationModal';
 import StageTriggerEmailModal from './StageTriggerEmailModal';
+import TrainingSessionModal from './TrainingSessionModal';
+import OnboardingTraining from './OnboardingTraining';
+import { GraduationCap } from 'lucide-react';
 import OnboardingPeople from './OnboardingPeople';
 import OnboardingTemplates from './OnboardingTemplates';
 import { Users as UsersIcon, Settings as SettingsIcon } from 'lucide-react';
@@ -59,6 +62,8 @@ export default function OnboardingBoard() {
   const [separationTarget, setSeparationTarget] = useState(null);
   const [stageTriggerTarget, setStageTriggerTarget] = useState(null); // { candidate, triggerKey, headline }
   const [triggers, setTriggers] = useState({});
+  const [trainingTarget, setTrainingTarget] = useState(null);
+  const [envFlags, setEnvFlags] = useState({ jobsEnabled: true });
   const [view, setView] = useState('board');
   const [boardFilter, setBoardFilter] = useState('all');
   // { candidate, interview?: existing when rescheduling }
@@ -86,6 +91,7 @@ export default function OnboardingBoard() {
 
   useEffect(() => {
     void loadTriggers();
+    void api.get('/api/onboarding/system/env-flags').then(r => setEnvFlags(r.data)).catch(() => {});
   }, [loadTriggers]);
 
   useEffect(() => {
@@ -208,6 +214,10 @@ export default function OnboardingBoard() {
       setRejectionTarget({ candidate });
       return;
     }
+    if (stage === 'Training Scheduled') {
+      setTrainingTarget(candidate);
+      return;
+    }
     const fromStage = candidate.stage;
     try {
       await api.patch(`/api/onboarding/candidates/${candidate.id}/stage`, { stage });
@@ -284,6 +294,15 @@ export default function OnboardingBoard() {
             <button
               type="button"
               role="tab"
+              aria-selected={view === 'training'}
+              className={view === 'training' ? 'active' : ''}
+              onClick={() => setView('training')}
+            >
+              <GraduationCap size={14} /> Training
+            </button>
+            <button
+              type="button"
+              role="tab"
               aria-selected={view === 'people'}
               className={view === 'people' ? 'active' : ''}
               onClick={() => setView('people')}
@@ -308,6 +327,17 @@ export default function OnboardingBoard() {
         </div>
       </header>
 
+      {!envFlags.jobsEnabled && (
+        <div className="onboarding-dev-banner" role="status">
+          <AlertTriangle size={14} />
+          <strong>DEV — automations off</strong>
+          <span>No scheduled reminders, no auto-sends, no auto stage moves.</span>
+          {envFlags.devEmailOverrideAddress && (
+            <span className="onboarding-dev-chip">email → {envFlags.devEmailOverrideAddress}</span>
+          )}
+        </div>
+      )}
+
       {error && <div className="onboarding-error" role="alert">{error}</div>}
 
       {view === 'board' && (
@@ -327,6 +357,8 @@ export default function OnboardingBoard() {
         <OnboardingCalendar />
       ) : view === 'inbox' ? (
         <OnboardingInbox />
+      ) : view === 'training' ? (
+        <OnboardingTraining onOpenCandidate={(id) => setDrawerCandidateId(id)} />
       ) : view === 'people' ? (
         <OnboardingPeople onOpenCandidate={(id) => setDrawerCandidateId(id)} />
       ) : view === 'settings' ? (
@@ -612,6 +644,19 @@ export default function OnboardingBoard() {
           candidate={separationTarget}
           onClose={() => setSeparationTarget(null)}
           onDone={() => { setSeparationTarget(null); void loadBoard(); }}
+        />
+      )}
+
+      {trainingTarget && (
+        <TrainingSessionModal
+          candidate={trainingTarget}
+          onClose={() => setTrainingTarget(null)}
+          onEnrolled={async () => {
+            const target = trainingTarget;
+            setTrainingTarget(null);
+            await loadBoard();
+            await maybeFireStageTrigger(target, target.stage, 'Training Scheduled', 'TRAINING EMAIL');
+          }}
         />
       )}
 
