@@ -2,8 +2,15 @@ import { useCallback, useEffect, useMemo, useRef, useState } from 'react';
 import {
   Inbox, Mail, AlertTriangle, CheckCircle2, RefreshCw, Link2, Unlink, Settings,
   Archive, Send, MailOpen, MailMinus, X, UserPlus, User as UserIcon, Paperclip, CheckSquare,
-  FileText,
+  FileText, PhoneCall,
 } from 'lucide-react';
+
+// mail@urphonemessages.com is the answering service that forwards voicemails.
+// These are almost always existing candidates calling back, so flag them so
+// recruiters can tie the thread to the right person quickly.
+function isVoicemailFrom(fromAddress) {
+  return /urphonemessages\.com/i.test(String(fromAddress || ''));
+}
 import api from '../api';
 import { useAuth } from '../context/AuthContext';
 import CreateCandidateModal from './CreateCandidateModal';
@@ -444,6 +451,11 @@ export default function OnboardingInbox() {
                     ) : (
                       <span className="ib-chip is-unmatched">Unmatched</span>
                     )}
+                    {isVoicemailFrom(t.from) && !t.candidateName && (
+                      <span className="ib-chip is-voicemail" title="Answering service voicemail — likely a candidate callback">
+                        <PhoneCall size={10} /> Callback
+                      </span>
+                    )}
                     {t.messageCount > 1 && <span className="ib-chip is-count">{t.messageCount}</span>}
                   </div>
                 </div>
@@ -467,6 +479,11 @@ export default function OnboardingInbox() {
                   <h2>{thread?.subject || '(no subject)'}</h2>
                   <div className="ib-detail-head-meta">
                     {thread?.candidateName && <span className="ib-chip is-match">{thread.candidateName}</span>}
+                    {isVoicemailFrom(thread?.messages?.[0]?.from) && !thread?.candidateId && (
+                      <span className="ib-chip is-voicemail" title="Answering service voicemail — likely a candidate callback">
+                        <PhoneCall size={11} /> Voicemail callback
+                      </span>
+                    )}
                     {thread?.messages?.length > 1 && (
                       <span className="ib-muted">{thread.messages.length} messages</span>
                     )}
@@ -481,8 +498,14 @@ export default function OnboardingInbox() {
                   </button>
                   {thread && !thread.candidateId && (
                     <>
-                      <button type="button" onClick={() => setLinkThreadOpen(true)} disabled={busy} title="Link to an existing candidate">
-                        <Link2 size={14} /> Link
+                      <button
+                        type="button"
+                        onClick={() => setLinkThreadOpen(true)}
+                        disabled={busy}
+                        title="Link to an existing candidate"
+                        className={isVoicemailFrom(thread?.messages?.[0]?.from) ? 'ib-primary-btn' : ''}
+                      >
+                        <Link2 size={14} /> {isVoicemailFrom(thread?.messages?.[0]?.from) ? 'Tie to candidate' : 'Link'}
                       </button>
                       <button type="button" onClick={() => setCreateCandidateOpen(true)} disabled={busy} title="Create candidate from this thread">
                         <UserPlus size={14} /> New candidate

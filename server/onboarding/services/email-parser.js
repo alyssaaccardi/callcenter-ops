@@ -140,27 +140,32 @@ async function parseVoicemailCallback({ fromRaw, subject, body, source }) {
   }
   const client = new Anthropic({ apiKey });
   const trimmedBody = String(body || '').slice(0, 8000);
-  const prompt = `You are extracting caller details from a voicemail transcript forwarded by an answering service.
+  // Answering-service relay — a TEXT message (not a transcript). The body
+  // has a structured section with the caller's name, phone, and email all
+  // explicitly stated, plus a message. Extract them exactly.
+  const prompt = `You are extracting caller details from a text message relayed by an answering service.
 
-IMPORTANT CONTEXT: The caller is almost always an EXISTING JOB CANDIDATE calling back about their application — not a new applicant. Extract whatever identifying information you can find so we can match them to an existing candidate record.
+IMPORTANT CONTEXT: The caller is almost always an EXISTING JOB CANDIDATE calling back about their application — NOT a new applicant. We will use the extracted fields to match them to an existing candidate record (by phone last-10, then email, then name).
+
+The body is a structured text message — NOT a voicemail transcript. Expect the name, phone number, and email to be explicitly stated as separate fields.
 
 Email source: ${source}
 Subject: ${subject || '(none)'}
 
-Transcript body:
+Body:
 ---
 ${trimmedBody}
 ---
 
-Extract CALLER info (not the answering service's info). Return ONLY a JSON object with:
-- name: caller's full name if stated (empty string if not)
-- phone: caller's callback number as a plain string (empty string if not found) — this is the most important field
-- email: caller's email if they spelled it out (usually empty for voicemails)
+Return ONLY a JSON object with:
+- name: the CALLER's full name (empty string if not found)
+- phone: the CALLER's callback phone number as a plain string (empty string if not found)
+- email: the CALLER's email address, lowercased (empty string if not found)
 - position_hint: role they mentioned, if any
-- message_summary: one short sentence summarizing why they called (e.g. "returning a call about interview", "has questions about training")
-- confidence: "high" / "medium" / "low" — your confidence in the phone number specifically
+- message_summary: one short sentence summarizing why they called
+- confidence: "high" / "medium" / "low" — high if all three of name, phone, email were clearly stated as structured fields
 
-Return JSON only, no prose.`;
+Do NOT include the answering service's own info (the sender of the email). Return JSON only, no prose.`;
 
   const response = await client.messages.create({
     model: 'claude-haiku-4-5-20251001',

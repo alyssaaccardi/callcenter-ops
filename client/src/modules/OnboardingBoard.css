@@ -320,6 +320,7 @@
 .ib-chip.is-match { background: var(--royal-050); color: var(--royal-700); }
 .ib-chip.is-unmatched { background: var(--surface-sunken); color: var(--text-muted); }
 .ib-chip.is-count { background: var(--surface-sunken); color: var(--text-muted); }
+.ib-chip.is-voicemail { background: #FEF3C7; color: #92400E; display: inline-flex; align-items: center; gap: 3px; font-weight: 700; }
 .ib-chip.is-outbound { background: var(--ok-050, #e6f7ea); color: var(--ok-800, #0a5d2a); }
 
 /* Detail pane */
