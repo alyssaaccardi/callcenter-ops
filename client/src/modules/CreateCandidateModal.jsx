@@ -1,6 +1,7 @@
 import { useCallback, useEffect, useState } from 'react';
 import { X, UserPlus, Loader2, Sparkles, FileText, AlertTriangle, UserCheck } from 'lucide-react';
 import api from '../api';
+import { useEscToClose } from '../utils/modal';
 
 function formatSize(bytes) {
   if (!bytes) return '';
@@ -64,6 +65,14 @@ export default function CreateCandidateModal({ threadId, onClose, onCreated }) {
     void loadBoardMeta();
     void runParse();
   }, [loadBoardMeta, runParse]);
+
+  const dirty = Boolean(draft.name || draft.email || draft.phone);
+  function tryClose() {
+    if (phase === 'saving') return;
+    if (dirty && !window.confirm('Close without creating the candidate?')) return;
+    onClose?.();
+  }
+  useEscToClose(tryClose);
 
   const filteredPositions = positions.filter(p => String(p.track_id) === String(trackId));
 
@@ -132,7 +141,7 @@ export default function CreateCandidateModal({ threadId, onClose, onCreated }) {
 
   return (
     <div className="onboarding-modal-backdrop" onMouseDown={(e) => {
-      if (e.target === e.currentTarget && phase !== 'saving') onClose?.();
+      if (e.target === e.currentTarget) tryClose();
     }}>
       <div className="onboarding-modal ccm" role="dialog" aria-labelledby="ccm-title">
         <header>
@@ -180,8 +189,12 @@ export default function CreateCandidateModal({ threadId, onClose, onCreated }) {
               <button type="button" className="onboarding-cancel" onClick={() => { setDuplicate(null); setPhase('review'); }}>
                 Back
               </button>
-              <button type="button" className="onboarding-add" onClick={onLinkToExisting}>
-                <UserCheck size={14} /> Link to {duplicate.name}
+              <button type="button" className="onboarding-add" onClick={onLinkToExisting} disabled={phase === 'saving'}>
+                {phase === 'saving' ? (
+                  <><Loader2 size={14} className="spin" /> Linking…</>
+                ) : (
+                  <><UserCheck size={14} /> Link to {duplicate.name}</>
+                )}
               </button>
             </footer>
           </div>

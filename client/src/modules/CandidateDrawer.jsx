@@ -23,7 +23,11 @@ const STAGE_COLORS = {
 
 function fmtDateTime(sqlLike) {
   if (!sqlLike) return '—';
-  return new Date(`${String(sqlLike).replace(' ', 'T')}Z`).toLocaleString();
+  return new Intl.DateTimeFormat('en-US', {
+    timeZone: 'America/New_York',
+    year: 'numeric', month: 'short', day: 'numeric',
+    hour: 'numeric', minute: '2-digit',
+  }).format(new Date(`${String(sqlLike).replace(' ', 'T')}Z`)) + ' ET';
 }
 
 function describeAction(action, payload = {}) {

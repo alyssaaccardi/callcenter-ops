@@ -225,19 +225,25 @@ export default function TrainingSessionPage({ sessionId, onClose, onOpenCandidat
               </div>
 
               <div className="tsp-attendance-group" role="group" aria-label="Attendance">
-                {ATTENDANCE_OPTIONS.map(opt => (
-                  <button
-                    key={opt.key}
-                    type="button"
-                    className={`tsp-attendance-btn ${r.attendance === opt.key ? 'is-active' : ''}`}
-                    style={r.attendance === opt.key ? { background: opt.color, color: '#fff', borderColor: opt.color } : {}}
-                    onClick={() => setAttendance(r.candidate_id, r.attendance === opt.key ? null : opt.key)}
-                    disabled={!canAct || working === r.candidate_id}
-                    title={opt.label}
-                  >
-                    {opt.label}
-                  </button>
-                ))}
+                {ATTENDANCE_OPTIONS.map(opt => {
+                  const busyThisRow = working === r.candidate_id;
+                  const isActive = r.attendance === opt.key;
+                  return (
+                    <button
+                      key={opt.key}
+                      type="button"
+                      className={`tsp-attendance-btn ${isActive ? 'is-active' : ''}`}
+                      style={isActive ? { background: opt.color, color: '#fff', borderColor: opt.color } : {}}
+                      onClick={() => setAttendance(r.candidate_id, isActive ? null : opt.key)}
+                      disabled={!canAct || busyThisRow}
+                      title={opt.label}
+                    >
+                      {busyThisRow && isActive
+                        ? <Loader2 size={11} className="spin" />
+                        : opt.label}
+                    </button>
+                  );
+                })}
               </div>
 
               <div className="tsp-trainee-actions">

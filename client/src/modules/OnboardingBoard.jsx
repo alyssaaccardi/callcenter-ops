@@ -16,8 +16,9 @@ import TrainingTransitionModal from './TrainingTransitionModal';
 import OnboardingTraining from './OnboardingTraining';
 import OnboardingHome from './OnboardingHome';
 import OnboardingReports from './OnboardingReports';
+import { useAuth } from '../context/AuthContext';
 import { Headset, Home, LayoutGrid, Table as TableIcon, TrendingUp } from 'lucide-react';
-import { fmtRelative } from '../utils/dates';
+import { fmtRelative, fmtAbsolute } from '../utils/dates';
 import OnboardingPeople from './OnboardingPeople';
 import OnboardingTemplates from './OnboardingTemplates';
 import { Users as UsersIcon, Settings as SettingsIcon } from 'lucide-react';
@@ -69,7 +70,7 @@ function stageColorFromConfig(board, key) {
   return config?.color || STAGE_COLORS_FALLBACK[key] || '#6b7280';
 }
 
-function BoardTable({ candidates, stages, onOpen, sort, onSort, board }) {
+function BoardTable({ candidates, stages, onOpen, sort, onSort, board, onAddCandidate }) {
   const sorted = [...candidates].sort((a, b) => {
     const dir = sort.dir === 'asc' ? 1 : -1;
     const k = sort.key;
@@ -107,7 +108,20 @@ function BoardTable({ candidates, stages, onOpen, sort, onSort, board }) {
         </thead>
         <tbody>
           {sorted.length === 0 && (
-            <tr><td colSpan={6} className="ob-board-table-empty">No candidates match.</td></tr>
+            <tr>
+              <td colSpan={6} className="ob-board-table-empty">
+                No candidates match.
+                {onAddCandidate && (
+                  <button
+                    type="button"
+                    style={{ marginLeft: 12, padding: '4px 10px', border: '1px solid var(--border)', background: 'var(--surface)', color: 'var(--text)', borderRadius: 4, cursor: 'pointer', font: '600 11.5px var(--font-sans)' }}
+                    onClick={onAddCandidate}
+                  >
+                    + Add a candidate
+                  </button>
+                )}
+              </td>
+            </tr>
           )}
           {sorted.map(c => (
             <tr key={c.id} className="ob-board-table-row" onClick={() => onOpen(c.id)}>
@@ -153,6 +167,9 @@ function BoardTable({ candidates, stages, onOpen, sort, onSort, board }) {
 }
 
 export default function OnboardingBoard() {
+  const { user: authUser } = useAuth();
+  const isManager = ['super_admin', 'onboarding_manager'].includes(authUser?.role)
+    || (authUser?.additionalRoles || []).some(r => ['super_admin', 'onboarding_manager'].includes(r));
   const [board, setBoard] = useState({ candidates: [], tracks: [], positions: [], stages: [], activity: [] });
   const [loading, setLoading] = useState(true);
   const [error, setError] = useState('');
@@ -305,7 +322,10 @@ export default function OnboardingBoard() {
           });
         }
       } catch (err) {
-        console.warn('[stage-trigger auto-send failed]', err?.response?.data?.error || err?.message);
+        const msg = err?.response?.data?.error || err?.message || 'Auto-send failed';
+        console.warn('[stage-trigger auto-send failed]', msg);
+        // Surface to the user — the stage move succeeded but the email didn't.
+        setError(`Stage changed, but the ${triggerKey.replace(/^stage_/, '')} email failed to send: ${msg}`);
       }
       return;
     }
@@ -409,15 +429,17 @@ export default function OnboardingBoard() {
             >
               <Users size={14} /> Board
             </button>
-            <button
-              type="button"
-              role="tab"
-              aria-selected={view === 'reports'}
-              className={view === 'reports' ? 'active' : ''}
-              onClick={() => setView('reports')}
-            >
-              <TrendingUp size={14} /> How are we doing?
-            </button>
+            {isManager && (
+              <button
+                type="button"
+                role="tab"
+                aria-selected={view === 'reports'}
+                className={view === 'reports' ? 'active' : ''}
+                onClick={() => setView('reports')}
+              >
+                <TrendingUp size={14} /> Admin Snapshot
+              </button>
+            )}
             <button
               type="button"
               role="tab"
@@ -454,15 +476,17 @@ export default function OnboardingBoard() {
             >
               <UsersIcon size={14} /> People
             </button>
-            <button
-              type="button"
-              role="tab"
-              aria-selected={view === 'settings'}
-              className={view === 'settings' ? 'active' : ''}
-              onClick={() => setView('settings')}
-            >
-              <SettingsIcon size={14} /> Settings
-            </button>
+            {isManager && (
+              <button
+                type="button"
+                role="tab"
+                aria-selected={view === 'settings'}
+                className={view === 'settings' ? 'active' : ''}
+                onClick={() => setView('settings')}
+              >
+                <SettingsIcon size={14} /> Settings
+              </button>
+            )}
           </div>
           {view === 'board' && (
             <button className="onboarding-add" type="button" onClick={() => setShowAdd(true)}>
@@ -535,6 +559,7 @@ export default function OnboardingBoard() {
               sort={tableSort}
               onSort={setTableSort}
               board={board}
+              onAddCandidate={() => setShowAdd(true)}
             />
           ) : (
           <div className="onboarding-board" aria-label="Candidate pipeline">
@@ -700,7 +725,7 @@ export default function OnboardingBoard() {
             {board.activity.map(item => (
               <div className="onboarding-activity-item" key={item.id}>
                 <span className="onboarding-activity-icon"><Users size={14} /></span>
-                <div><p>{displayActivity(item)}</p><time>{new Date(`${item.created_at.replace(' ', 'T')}Z`).toLocaleString()}</time></div>
+                <div><p>{displayActivity(item)}</p><time>{fmtAbsolute(item.created_at)}</time></div>
               </div>
             ))}
           </aside>

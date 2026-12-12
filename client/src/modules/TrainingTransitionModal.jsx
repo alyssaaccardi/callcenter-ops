@@ -4,6 +4,7 @@ import {
   Headset, ClipboardCheck, Users, Plus, Calendar,
 } from 'lucide-react';
 import api from '../api';
+import { useEscToClose } from '../utils/modal';
 
 // mode = 'day1' | 'day2' | 'qc'
 // day1/day2 support two sub-flows:
@@ -170,9 +171,18 @@ export default function TrainingTransitionModal({ candidate, mode, onClose, onCo
 
   if (!config) return null;
 
+  // Dirty = user entered schedule or shift data they'd lose on close.
+  const dirty = Boolean(date || sessionId || shifts.some(s => s.date));
+  function tryClose() {
+    if (phase === 'sending') return;
+    if (dirty && !window.confirm('Discard this training schedule?')) return;
+    onClose?.();
+  }
+  useEscToClose(tryClose, { enabled: true });
+
   return (
     <div className="onboarding-modal-backdrop" onMouseDown={(e) => {
-      if (e.target === e.currentTarget && phase !== 'sending') onClose?.();
+      if (e.target === e.currentTarget) tryClose();
     }}>
       <div className="onboarding-modal ttm" role="dialog" aria-labelledby="ttm-title">
         <header>

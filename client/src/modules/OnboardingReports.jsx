@@ -305,7 +305,7 @@ export default function OnboardingReports() {
 
       <header className="hb-section-head">
         <div>
-          <h2><TrendingUp size={16} style={{ verticalAlign: 'middle', marginRight: 6 }} />How are we doing</h2>
+          <h2><TrendingUp size={16} style={{ verticalAlign: 'middle', marginRight: 6 }} />Admin Snapshot</h2>
           <div className="hb-muted">{dateFrom} to {dateTo}{trackId !== 'all' ? ` · ${trackId}` : ''}</div>
         </div>
       </header>

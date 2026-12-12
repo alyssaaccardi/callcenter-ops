@@ -72,14 +72,18 @@ export default function OnboardingTemplates() {
     try {
       const { data } = await api.get('/api/onboarding/triggers');
       setTriggers(data.triggers || []);
-    } catch (_) {}
+    } catch (requestError) {
+      setError(requestError.response?.data?.error || 'Could not load triggers.');
+    }
   }, []);
 
   const loadCandidates = useCallback(async () => {
     try {
       const { data } = await api.get('/api/onboarding/candidates-list', { params: { exclude: 0 } });
       setCandidates(data.candidates || []);
-    } catch (_) {}
+    } catch (requestError) {
+      setError(requestError.response?.data?.error || 'Could not load candidates.');
+    }
   }, []);
 
   useEffect(() => { void loadTemplates(); }, [loadTemplates]);
@@ -150,7 +154,9 @@ export default function OnboardingTemplates() {
       const { data } = await api.get(`/api/onboarding/templates/${selectedId}/versions`);
       setVersions(data.versions || []);
       setShowVersions(true);
-    } catch (_) {}
+    } catch (requestError) {
+      setError(requestError.response?.data?.error || 'Could not load version history.');
+    }
   }
 
   async function onRestore(versionId) {
@@ -462,7 +468,7 @@ export default function OnboardingTemplates() {
                       <div key={v.id} className="otpl-version">
                         <div>
                           <strong>v{v.version}</strong>
-                          <div className="otpl-muted">{v.updated_by} · {new Date(`${v.updated_at.replace(' ', 'T')}Z`).toLocaleString()}</div>
+                          <div className="otpl-muted">{v.updated_by} · {new Intl.DateTimeFormat('en-US', { timeZone: 'America/New_York', year: 'numeric', month: 'short', day: 'numeric', hour: 'numeric', minute: '2-digit' }).format(new Date(`${v.updated_at.replace(' ', 'T')}Z`))} ET</div>
                           <div className="otpl-muted" style={{ fontSize: 11, marginTop: 2 }}>{v.subject?.slice(0, 80)}</div>
                         </div>
                         <button type="button" onClick={() => onRestore(v.id)} disabled={!isSuperAdmin}>
@@ -517,7 +523,7 @@ export default function OnboardingTemplates() {
                   </td>
                   <td className="otpl-muted" style={{ fontSize: 11 }}>
                     {t.updated_by || '—'}<br />
-                    {t.updated_at && new Date(`${t.updated_at.replace(' ', 'T')}Z`).toLocaleString()}
+                    {t.updated_at && (new Intl.DateTimeFormat('en-US', { timeZone: 'America/New_York', year: 'numeric', month: 'short', day: 'numeric', hour: 'numeric', minute: '2-digit' }).format(new Date(`${t.updated_at.replace(' ', 'T')}Z`)) + ' ET')}
                   </td>
                 </tr>
               ))}

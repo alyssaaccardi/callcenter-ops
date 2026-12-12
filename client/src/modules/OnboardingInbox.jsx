@@ -38,7 +38,11 @@ function parseConnectResultFromUrl() {
 
 function formatAbsolute(sqlLike) {
   if (!sqlLike) return '';
-  return new Date(`${String(sqlLike).replace(' ', 'T')}Z`).toLocaleString();
+  return new Intl.DateTimeFormat('en-US', {
+    timeZone: 'America/New_York',
+    year: 'numeric', month: 'short', day: 'numeric',
+    hour: 'numeric', minute: '2-digit',
+  }).format(new Date(`${String(sqlLike).replace(' ', 'T')}Z`)) + ' ET';
 }
 
 function formatRelative(sqlLike) {
@@ -99,6 +103,9 @@ export default function OnboardingInbox() {
   const [bannerResult, setBannerResult] = useState(() => parseConnectResultFromUrl());
   const [replyOpen, setReplyOpen] = useState(false);
   const [replyBody, setReplyBody] = useState('');
+  // Map of thread_id → unsaved reply text. Lets recruiters jump between
+  // threads without losing typing.
+  const [replyDrafts, setReplyDrafts] = useState({});
   const [replySending, setReplySending] = useState(false);
   const [debugOpen, setDebugOpen] = useState(false);
   const [createCandidateOpen, setCreateCandidateOpen] = useState(false);
@@ -263,7 +270,9 @@ export default function OnboardingInbox() {
     try {
       const { data } = await api.get('/api/onboarding/templates');
       setTemplates(data.templates || []);
-    } catch (_) {}
+    } catch (requestError) {
+      setError(requestError.response?.data?.error || 'Could not load templates.');
+    }
   }
 
   async function onInsertTemplate(templateId) {
@@ -293,6 +302,7 @@ export default function OnboardingInbox() {
       });
       setReplyBody('');
       setReplyOpen(false);
+      setReplyDrafts(prev => { const next = { ...prev }; delete next[thread.id]; return next; });
       await loadThread(thread.id);
       await loadThreads();
     } catch (requestError) {
@@ -303,9 +313,14 @@ export default function OnboardingInbox() {
   }
 
   function selectThread(threadId) {
+    // Stash the current thread's draft (if any) before navigating away.
+    if (selectedId && replyBody) {
+      setReplyDrafts(prev => ({ ...prev, [selectedId]: replyBody }));
+    }
+    const existingDraft = replyDrafts[threadId] || '';
     setSelectedId(threadId);
-    setReplyOpen(false);
-    setReplyBody('');
+    setReplyOpen(Boolean(existingDraft));
+    setReplyBody(existingDraft);
     void loadThread(threadId);
   }
 
@@ -421,6 +436,24 @@ export default function OnboardingInbox() {
             <div className="ib-list-empty">
               <Mail size={28} />
               <p>No messages in this view.</p>
+              {tab !== 'inbox' && (
+                <button
+                  type="button"
+                  onClick={() => setTab('inbox')}
+                  style={{ marginTop: 8, padding: '5px 12px', border: '1px solid var(--border)', background: 'var(--surface)', color: 'var(--text)', borderRadius: 4, cursor: 'pointer', font: '600 12px var(--font-sans)' }}
+                >
+                  Back to Inbox
+                </button>
+              )}
+              {tab === 'inbox' && (
+                <button
+                  type="button"
+                  onClick={loadThreads}
+                  style={{ marginTop: 8, padding: '5px 12px', border: '1px solid var(--border)', background: 'var(--surface)', color: 'var(--text)', borderRadius: 4, cursor: 'pointer', font: '600 12px var(--font-sans)', display: 'inline-flex', alignItems: 'center', gap: 5 }}
+                >
+                  <RefreshCw size={12} /> Refresh
+                </button>
+              )}
             </div>
           )}
           {threads.map(t => {

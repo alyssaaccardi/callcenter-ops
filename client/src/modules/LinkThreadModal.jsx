@@ -3,6 +3,7 @@ import {
   X, Link2, Loader2, Search, AlertTriangle, PhoneCall, Mail, Sparkles, FileText,
 } from 'lucide-react';
 import api from '../api';
+import { useEscToClose } from '../utils/modal';
 
 function formatSize(bytes) {
   if (!bytes) return '';
@@ -88,6 +89,7 @@ export default function LinkThreadModal({ threadId, threadSubject, onClose, onLi
   }, [threadId]);
 
   useEffect(() => { void loadSuggestions(); }, [loadSuggestions]);
+  useEscToClose(() => { if (phase !== 'saving') onClose?.(); });
 
   const runSearch = useCallback(async (q) => {
     if (q.trim().length < 2) { setSearchResults([]); return; }
@@ -148,7 +150,9 @@ export default function LinkThreadModal({ threadId, threadSubject, onClose, onLi
 
   return (
     <div className="onboarding-modal-backdrop" onMouseDown={(e) => {
-      if (e.target === e.currentTarget && phase !== 'saving') onClose?.();
+      if (e.target !== e.currentTarget || phase === 'saving') return;
+      if (selectedCandidate && !window.confirm('Close without linking?')) return;
+      onClose?.();
     }}>
       <div className="onboarding-modal ltm" role="dialog" aria-labelledby="ltm-title">
         <header>

@@ -2,6 +2,7 @@ import { useCallback, useEffect, useMemo, useState } from 'react';
 import { X, Calendar, Video, Mail, AlertTriangle, CheckCircle2, ArrowLeft } from 'lucide-react';
 import api from '../api';
 import { useAuth } from '../context/AuthContext';
+import { useEscToClose } from '../utils/modal';
 
 const TIME_OPTIONS = (() => {
   const options = [];
@@ -227,9 +228,18 @@ export default function InterviewModal({ candidate, interview, onClose, onComple
     }
   }
 
+  // Dirty = user has typed anything that would be lost on an accidental close.
+  const dirty = Boolean(form.notes || form.date || subject || body);
   const onBackdropMouseDown = useCallback((event) => {
-    if (event.target === event.currentTarget && !busy) onClose?.();
-  }, [busy, onClose]);
+    if (event.target !== event.currentTarget || busy) return;
+    if (dirty && !window.confirm('Discard this interview? Any typed details will be lost.')) return;
+    onClose?.();
+  }, [busy, dirty, onClose]);
+  useEscToClose(() => {
+    if (busy) return;
+    if (dirty && !window.confirm('Discard this interview? Any typed details will be lost.')) return;
+    onClose?.();
+  }, { enabled: true });
 
   const title = isReschedule ? 'Reschedule interview' : 'Schedule interview';
   const eyebrow = isReschedule ? 'RESCHEDULE' : 'INTERVIEW SET';

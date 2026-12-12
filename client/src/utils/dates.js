@@ -32,7 +32,12 @@ export function fmtRelative(sqlLike) {
 
 export function fmtAbsolute(sqlLike) {
   const d = sqlToDate(sqlLike);
-  return d ? d.toLocaleString() : '';
+  if (!d) return '';
+  return new Intl.DateTimeFormat('en-US', {
+    timeZone: ET,
+    year: 'numeric', month: 'short', day: 'numeric',
+    hour: 'numeric', minute: '2-digit',
+  }).format(d) + ' ET';
 }
 
 export function fmtDay(sqlLike) {

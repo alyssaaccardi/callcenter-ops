@@ -161,8 +161,8 @@ export default function PipelineStagesPanel() {
           <div key={s.id} className={`psp-row ${s.active ? '' : 'is-inactive'}`}>
             <div className="psp-order">
               <span className="psp-order-num">{i + 1}</span>
-              <button type="button" disabled={!canEdit || i === 0} onClick={() => reorderToIndex(i, i - 1)} title="Move up"><ChevronUp size={12} /></button>
-              <button type="button" disabled={!canEdit || i === stages.length - 1} onClick={() => reorderToIndex(i, i + 1)} title="Move down"><ChevronDown size={12} /></button>
+              <button type="button" disabled={!canEdit || i === 0} onClick={() => reorderToIndex(i, i - 1)} title="Move up" aria-label={`Move stage "${s.label}" up`}><ChevronUp size={12} /></button>
+              <button type="button" disabled={!canEdit || i === stages.length - 1} onClick={() => reorderToIndex(i, i + 1)} title="Move down" aria-label={`Move stage "${s.label}" down`}><ChevronDown size={12} /></button>
             </div>
             <code className="psp-key">{s.key}</code>
             <input
