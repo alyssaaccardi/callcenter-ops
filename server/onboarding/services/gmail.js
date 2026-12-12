@@ -424,7 +424,7 @@ function tagReplyTo(baseAddress, candidateId) {
   return `${local}+c${candidateId}@${domain}`;
 }
 
-function buildRawMime({ to, from, subject, body, inReplyTo, references, replyTo }) {
+function buildRawMime({ to, from, subject, body, html, plainBody, inReplyTo, references, replyTo }) {
   const boundary = '----=_Part_' + crypto.randomBytes(8).toString('hex');
   const headers = [
     `From: ${from}`,
@@ -437,12 +437,21 @@ function buildRawMime({ to, from, subject, body, inReplyTo, references, replyTo 
   if (inReplyTo)  headers.push(`In-Reply-To: ${inReplyTo}`);
   if (references) headers.push(`References: ${references}`);
 
-  const plainText = body.replace(/<[^>]+>/g, '').replace(/&nbsp;/g, ' ');
-  const htmlEscaped = body.includes('<')
-    ? body
-    : `<pre style="font-family: inherit; white-space: pre-wrap; margin:0">${
-        body.replace(/&/g, '&amp;').replace(/</g, '&lt;').replace(/>/g, '&gt;')
-      }</pre>`;
+  // Two paths:
+  //   - Explicit {html, plainBody} — composed templates pass both parts
+  //   - Legacy {body} — strip tags for plain, wrap in <pre> for html when body has no tags
+  const source = body == null ? '' : String(body);
+  const effectiveHtml = html != null && html !== ''
+    ? html
+    : source.includes('<')
+      ? source
+      : `<pre style="font-family: inherit; white-space: pre-wrap; margin:0">${
+          source.replace(/&/g, '&amp;').replace(/</g, '&lt;').replace(/>/g, '&gt;')
+        }</pre>`;
+  const plainText = plainBody != null && plainBody !== ''
+    ? String(plainBody)
+    : source.replace(/<[^>]+>/g, '').replace(/&nbsp;/g, ' ');
+  const htmlEscaped = effectiveHtml;
 
   const mime = [
     ...headers,
@@ -547,14 +556,21 @@ async function sendReply({ threadId, to, subject, body, sentByUser, candidateId,
   return { messageId: data.id, threadId: data.threadId, replyTo };
 }
 
-async function sendCompose({ to, subject, body, sentByUser, candidateId, templateKey, templateVersion }) {
-  enforceCredentialGuard(subject, body);
+async function sendCompose({ to, subject, body, html, plainBody, sentByUser, candidateId, templateKey, templateVersion }) {
+  // When composed templates pass html+plainBody, use those as-is. Otherwise fall back
+  // to the legacy "body" path which auto-splits plain/html inside buildRawMime.
+  const hasRichPayload = Boolean(html);
+  enforceCredentialGuard(subject, hasRichPayload ? `${html}\n${plainBody || ''}` : body);
   const oauth = getAuthorizedClient();
   const gmailClient = sync.makeGmailClient(oauth);
-  const bodyWithSig = String(body) + buildSignature(sentByUser);
+  const bodyWithSig = hasRichPayload ? null : (String(body) + buildSignature(sentByUser));
   const replyTo = tagReplyTo(SHARED_MAILBOX, candidateId);
   const { to: actualTo, subject: actualSubject } = applyDevRedirect(to, subject);
-  const raw = buildRawMime({ to: actualTo, from: SHARED_MAILBOX, subject: actualSubject, body: bodyWithSig, replyTo });
+  const raw = buildRawMime({
+    to: actualTo, from: SHARED_MAILBOX, subject: actualSubject,
+    body: bodyWithSig, html, plainBody,
+    replyTo,
+  });
   const { data } = await gmailClient.users.messages.send({
     userId: 'me',
     requestBody: { raw },

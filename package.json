@@ -24,6 +24,7 @@
     "express-session": "^1.19.0",
     "googleapis": "^191.0.0",
     "helmet": "^8.1.0",
+    "mjml": "^5.4.1",
     "mssql": "^12.5.2",
     "multer": "^2.2.0",
     "passport": "^0.7.0",

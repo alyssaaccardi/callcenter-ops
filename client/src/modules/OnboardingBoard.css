@@ -497,6 +497,13 @@
 @media (max-width: 720px) {
   .tsp-fields { grid-template-columns: 1fr; }
 }
+.tsp-tests { margin-top: 24px; padding-top: 18px; border-top: 1px solid var(--border); display: flex; flex-direction: column; gap: 10px; }
+.tsp-tests h4 { margin: 0; font: 650 13px var(--font-sans); color: var(--text-strong); display: flex; align-items: center; gap: 6px; }
+.tsp-tests label { display: flex; flex-direction: column; gap: 4px; max-width: 380px; }
+.tsp-tests label span { font: 600 11px var(--font-sans); color: var(--text-muted); text-transform: uppercase; letter-spacing: .05em; }
+.tsp-tests label input { padding: 8px 10px; border: 1px solid var(--border); border-radius: var(--r-sm); background: var(--surface); color: var(--text); font: 400 13px var(--font-sans); }
+.tsp-test-buttons { display: flex; flex-wrap: wrap; gap: 8px; margin-top: 4px; }
+.tsp-test-buttons button { display: inline-flex; align-items: center; gap: 6px; }
 
 /* Candidate drawer */
 .cdrawer-backdrop { position: fixed; inset: 0; z-index: 900; background: rgba(17, 24, 28, .45); display: flex; justify-content: flex-end; }

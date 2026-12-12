@@ -13,6 +13,8 @@ const backup = require('./services/backup');
 const applicationForm = require('./application-form');
 const preflight = require('./services/preflight');
 const home = require('./services/home');
+const compose = require('./email/compose');
+const icsLib = require('./email/ics');
 
 const router = express.Router();
 const STAGES = [
@@ -647,6 +649,179 @@ router.patch('/system/track-settings/:track', requireSuperAdmin, (req, res) => {
     changed_fields: Object.keys(patch),
   });
   res.json({ ok: true, track, settings: merged });
+});
+
+// ─── Email preview + test send ──────────────────────────────────────────────
+// Render a composed template with sample/overridable data; also lets super
+// admins fire a test email to themselves to validate deliverability + design.
+
+const COMPOSER_KEYS = ['interview_invite', 'training_day1', 'training_day2', 'passed_training'];
+
+function loadUsersFileForSender() {
+  try { return JSON.parse(fs.readFileSync(USERS_FILE, 'utf8')); }
+  catch (_) { return {}; }
+}
+
+function loadTrackSettings(trackName) {
+  try {
+    const row = db.prepare("SELECT value FROM settings WHERE key = 'track_settings_json'").get();
+    const map = JSON.parse(row?.value || '{}');
+    return map[trackName] || map.US || null;
+  } catch (_) { return null; }
+}
+
+function sampleEmailContext(user) {
+  const now = new Date();
+  const d1 = new Date(now.getTime() + 2 * 24 * 60 * 60 * 1000); d1.setHours(14, 0, 0, 0);
+  const d1End = new Date(d1.getTime() + 60 * 60 * 1000);
+  const td1 = new Date(now.getTime() + 7 * 24 * 60 * 60 * 1000); td1.setHours(9, 0, 0, 0);
+  const td1End = new Date(td1.getTime() + 3 * 60 * 60 * 1000);
+  const td2 = new Date(td1.getTime() + 24 * 60 * 60 * 1000);
+  const td2End = new Date(td2.getTime() + 3 * 60 * 60 * 1000);
+  const qc = Array.from({ length: 5 }, (_, i) => {
+    const start = new Date(td2.getTime() + (i + 1) * 24 * 60 * 60 * 1000);
+    start.setHours(9 + i, 0, 0, 0);
+    return { start, end: new Date(start.getTime() + 4 * 60 * 60 * 1000) };
+  });
+  const candidate = {
+    name:  'Jamie Rivera',
+    email: 'test@example.com',
+    track: 'US',
+    position: 'Call Center Operator',
+    application_token: 'sample-token',
+  };
+  return {
+    candidate,
+    interview: {
+      start: d1, end: d1End,
+      interviewer_name: 'Alyssa Accardi',
+      meet_link: 'https://meet.google.com/abc-defg-hij',
+    },
+    trainingDay1: { day: 1, start: td1, meet_link: 'https://meet.google.com/day1-sample' },
+    trainingDay2: { day: 2, start: td2, meet_link: 'https://meet.google.com/day2-sample', trainer_name: 'Pat Trainer' },
+    qcShifts: qc,
+  };
+}
+
+router.get('/email-preview/:key', async (req, res) => {
+  const key = String(req.params.key);
+  if (!COMPOSER_KEYS.includes(key)) return res.status(404).json({ error: 'Unknown template key' });
+  const sample = sampleEmailContext(actor(req));
+  const trackSettings = loadTrackSettings('US');
+  const usersFile = loadUsersFileForSender();
+
+  let ctx;
+  if (key === 'interview_invite') {
+    ctx = compose.buildContext({
+      candidate: sample.candidate, user: actor(req), usersFile, trackSettings,
+      interview: sample.interview, applicationBaseUrl: APPLICATION_BASE_URL,
+    });
+  } else if (key === 'training_day1') {
+    ctx = compose.buildContext({
+      candidate: sample.candidate, user: actor(req), usersFile, trackSettings,
+      trainingDay: sample.trainingDay1, applicationBaseUrl: APPLICATION_BASE_URL,
+    });
+  } else if (key === 'training_day2') {
+    ctx = compose.buildContext({
+      candidate: sample.candidate, user: actor(req), usersFile, trackSettings,
+      trainingDay: sample.trainingDay2, applicationBaseUrl: APPLICATION_BASE_URL,
+    });
+  } else if (key === 'passed_training') {
+    ctx = compose.buildContext({
+      candidate: sample.candidate, user: actor(req), usersFile, trackSettings,
+      qcShifts: sample.qcShifts, applicationBaseUrl: APPLICATION_BASE_URL,
+    });
+  }
+
+  try {
+    const result = await compose.composeByKey(key, ctx);
+    res.json({ key, subject: result.subject, html: result.html, text: result.text });
+  } catch (error) {
+    console.error('[onboarding] email-preview failed:', error.message);
+    res.status(500).json({ error: error.message || 'Preview failed' });
+  }
+});
+
+router.post('/email-test-send', requireSuperAdmin, async (req, res) => {
+  const key = String(req.body?.key || '').trim();
+  const toRaw = String(req.body?.to || '').trim();
+  if (!COMPOSER_KEYS.includes(key)) return res.status(400).json({ error: 'Unknown template key' });
+  if (!toRaw) return res.status(400).json({ error: 'Recipient email required' });
+
+  const sample = sampleEmailContext(actor(req));
+  const trackSettings = loadTrackSettings('US');
+  const usersFile = loadUsersFileForSender();
+
+  let ctx;
+  if (key === 'interview_invite') {
+    ctx = compose.buildContext({
+      candidate: sample.candidate, user: actor(req), usersFile, trackSettings,
+      interview: sample.interview, applicationBaseUrl: APPLICATION_BASE_URL,
+    });
+  } else if (key === 'training_day1') {
+    ctx = compose.buildContext({
+      candidate: sample.candidate, user: actor(req), usersFile, trackSettings,
+      trainingDay: sample.trainingDay1, applicationBaseUrl: APPLICATION_BASE_URL,
+    });
+  } else if (key === 'training_day2') {
+    ctx = compose.buildContext({
+      candidate: sample.candidate, user: actor(req), usersFile, trackSettings,
+      trainingDay: sample.trainingDay2, applicationBaseUrl: APPLICATION_BASE_URL,
+    });
+  } else if (key === 'passed_training') {
+    ctx = compose.buildContext({
+      candidate: sample.candidate, user: actor(req), usersFile, trackSettings,
+      qcShifts: sample.qcShifts, applicationBaseUrl: APPLICATION_BASE_URL,
+    });
+  }
+
+  try {
+    const result = await compose.composeByKey(key, ctx);
+    const prefixedSubject = `[TEST] ${result.subject}`;
+    const sent = await gmail.sendCompose({
+      to: toRaw,
+      subject: prefixedSubject,
+      html: result.html,
+      plainBody: result.text,
+      sentByUser: actor(req),
+      templateKey: key,
+    });
+    recordActivity(actor(req), 'email_test_sent', 'onboarding', `template:${key}`, {
+      to: toRaw, key,
+      message_id: sent.messageId,
+    });
+    res.json({ ok: true, messageId: sent.messageId, to: toRaw, key });
+  } catch (error) {
+    console.error('[onboarding] email-test-send failed:', error.message);
+    res.status(error.code === 'credential_pattern' ? 400 : 500).json({ error: error.message || 'Send failed' });
+  }
+});
+
+// Minimal .ics download for an event — used by "Add to Outlook / Apple" links.
+router.get('/ics/training/:candidateId/:day', (req, res) => {
+  const candidateId = Number(req.params.candidateId);
+  const day = Number(req.params.day);
+  if (!Number.isInteger(candidateId) || ![1, 2].includes(day)) return res.status(400).send('Bad request');
+  const candidate = db.prepare(`
+    SELECT c.id, c.name, c.email, c.training_day1_at, c.training_day2_at
+    FROM candidates c WHERE c.id = ?
+  `).get(candidateId);
+  if (!candidate) return res.status(404).send('Not found');
+  const start = day === 1 ? candidate.training_day1_at : candidate.training_day2_at;
+  if (!start) return res.status(404).send('Event not set');
+  const startDate = new Date(`${String(start).replace(' ', 'T')}Z`);
+  const endDate   = new Date(startDate.getTime() + 3 * 60 * 60 * 1000);
+  const ics = icsLib.buildIcs({
+    uid: `training-day${day}-${candidateId}@onboarding.ringsavvy`,
+    summary: `Ring Savvy Training — Day ${day}`,
+    description: `Day ${day} of your onboarding training with Ring Savvy Inc.`,
+    start: startDate,
+    end:   endDate,
+    attendeeEmail: candidate.email || null,
+  });
+  res.setHeader('Content-Type', 'text/calendar; charset=utf-8');
+  res.setHeader('Content-Disposition', `attachment; filename="ring-savvy-training-day-${day}.ics"`);
+  res.send(ics);
 });
 
 router.get('/people/export.csv', (req, res) => {

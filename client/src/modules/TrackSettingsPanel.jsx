@@ -1,9 +1,17 @@
 import { useCallback, useEffect, useState } from 'react';
 import {
   Phone, LifeBuoy, Globe, Save, Loader2, AlertTriangle, CheckCircle2, Clock,
+  Send, Mail,
 } from 'lucide-react';
 import api from '../api';
 import { useAuth } from '../context/AuthContext';
+
+const TEST_TEMPLATES = [
+  { key: 'interview_invite',  label: 'Interview invite' },
+  { key: 'training_day1',     label: 'Training Day 1' },
+  { key: 'training_day2',     label: 'Training Day 2' },
+  { key: 'passed_training',   label: 'Passed Training (QC)' },
+];
 
 // US-only for now. Team B is dormant — if/when it comes back, add it to this list.
 const TRACKS = [
@@ -30,6 +38,8 @@ export default function TrackSettingsPanel() {
   const [saving, setSaving] = useState(false);
   const [error, setError] = useState('');
   const [toast, setToast] = useState('');
+  const [testEmail, setTestEmail] = useState(user?.email || '');
+  const [testSending, setTestSending] = useState(null);
 
   const load = useCallback(async () => {
     setLoading(true);
@@ -58,6 +68,21 @@ export default function TrackSettingsPanel() {
   const current  = forms[track] || EMPTY_FORM;
   const baseline = original[track] || EMPTY_FORM;
   const dirty = Object.keys(EMPTY_FORM).some(k => (current[k] || '') !== (baseline[k] || ''));
+
+  async function sendTest(key) {
+    setError('');
+    setToast('');
+    setTestSending(key);
+    try {
+      await api.post('/api/onboarding/email-test-send', { key, to: testEmail });
+      setToast(`Test "${TEST_TEMPLATES.find(t => t.key === key)?.label}" sent to ${testEmail}.`);
+      setTimeout(() => setToast(''), 5000);
+    } catch (requestError) {
+      setError(requestError.response?.data?.error || 'Could not send test email.');
+    } finally {
+      setTestSending(null);
+    }
+  }
 
   async function onSave() {
     setError('');
@@ -197,6 +222,40 @@ export default function TrackSettingsPanel() {
           {saving ? <><Loader2 size={13} className="spin" /> Saving…</> : <><Save size={13} /> Save {track} settings</>}
         </button>
       </footer>
+
+      {isSuperAdmin && (
+        <section className="tsp-tests">
+          <h4><Mail size={13} /> Send test emails</h4>
+          <p className="tsp-muted" style={{ flex: 'none' }}>
+            Fires a real email to the address below using the current {track} settings and sample data.
+            Subject is prefixed with [TEST] so inbox rules can filter it.
+          </p>
+          <label>
+            <span>Send to</span>
+            <input
+              type="email"
+              value={testEmail}
+              onChange={e => setTestEmail(e.target.value)}
+              placeholder="you@answeringlegal.com"
+            />
+          </label>
+          <div className="tsp-test-buttons">
+            {TEST_TEMPLATES.map(t => (
+              <button
+                key={t.key}
+                type="button"
+                className="onboarding-cancel"
+                onClick={() => sendTest(t.key)}
+                disabled={!testEmail || testSending !== null}
+              >
+                {testSending === t.key
+                  ? <><Loader2 size={12} className="spin" /> Sending…</>
+                  : <><Send size={12} /> {t.label}</>}
+              </button>
+            ))}
+          </div>
+        </section>
+      )}
     </div>
   );
 }
