@@ -1462,65 +1462,59 @@ router.patch('/candidates/:id/stage', (req, res) => {
   if (!candidate) return res.status(404).json({ error: 'Candidate not found' });
   if (candidate.stage === stage) return res.json({ ok: true });
 
-  // Gatekeep: Interview Set must go through the interview scheduler
-  if (stage === 'Interview Set') {
+  // Predecessor rules — which stages can precede which. Not yet configurable;
+  // these encode business rules the pipeline_stages table doesn't model.
+  const PREDECESSOR_RULES = {
+    'Training Day 2':  { from: 'Training Day 1',   failCode: 'needs_training_day1' },
+    'Passed Training': { from: 'Training Day 2',   failCode: 'needs_training_day2' },
+    'Hired':           { from: 'Passed Training',  failCode: 'needs_passed_training' },
+  };
+  const predRule = PREDECESSOR_RULES[stage];
+  if (predRule && candidate.stage !== predRule.from) {
     return res.status(409).json({
-      error: 'Use the interview scheduler to move a candidate to Interview Set.',
-      code: 'needs_interview_modal',
+      error: `${stage} is only reachable from ${predRule.from}.`,
+      code: predRule.failCode,
     });
   }
-  // Gatekeep: outcome stages triggered from Interview Set go through the outcome modal
-  if (candidate.stage === 'Interview Set' && ['Interview Passed', 'No-Show', 'Rejected'].includes(stage)) {
+  if (stage === 'Training Day 1' && candidate.stage !== 'Training Day 1' && candidate.stage !== 'Interview Passed') {
     return res.status(409).json({
-      error: 'Use the outcome recorder to move a candidate out of Interview Set.',
-      code: 'needs_outcome_modal',
+      error: 'A candidate must pass their interview before Training Day 1 can be scheduled.',
+      code: 'needs_interview_passed',
     });
   }
-  // Gatekeep: Training Day 1 must come through the Day 1 scheduling modal
-  if (stage === 'Training Day 1' && candidate.stage !== 'Training Day 1') {
-    if (candidate.stage !== 'Interview Passed') {
-      return res.status(409).json({
-        error: 'A candidate must pass their interview before Training Day 1 can be scheduled.',
-        code: 'needs_interview_passed',
-      });
+
+  // Modal dispatch — read entry_modal from pipeline_stages. The map below
+  // tells us which client-side modal code to hand back. Admins can turn this
+  // off for a stage by setting entry_modal = 'none' in Settings → Pipeline.
+  const nextConfig = pipelineStages.getStage(stage);
+  const MODAL_CODES = {
+    interview:    'needs_interview_modal',
+    outcome:      'needs_outcome_modal',
+    rejection:    'needs_rejection_reason',
+    training_day: stage === 'Training Day 2' ? 'needs_training_day2_modal' : 'needs_training_day1_modal',
+    qc_shifts:    'needs_qc_shifts_modal',
+  };
+  if (nextConfig?.entry_modal && nextConfig.entry_modal !== 'none') {
+    // Outcome modal is special — only required when coming out of Interview Set.
+    if (nextConfig.entry_modal === 'outcome') {
+      if (candidate.stage === 'Interview Set' && ['Interview Passed', 'No-Show', 'Rejected'].includes(stage)) {
+        return res.status(409).json({
+          error: 'Use the outcome recorder to move a candidate out of Interview Set.',
+          code: 'needs_outcome_modal',
+        });
+      }
+      // From anywhere else, outcome modal doesn't apply — fall through to a normal stage change.
+    } else if (nextConfig.entry_modal === 'rejection') {
+      // Rejection reason is enforced below in the rejectionReason check.
+    } else {
+      const code = MODAL_CODES[nextConfig.entry_modal];
+      if (code) {
+        return res.status(409).json({
+          error: `Use the ${nextConfig.label} entry workflow.`,
+          code,
+        });
+      }
     }
-    return res.status(409).json({
-      error: 'Use the Training Day 1 scheduler to move a candidate into this stage.',
-      code: 'needs_training_day1_modal',
-    });
-  }
-  // Gatekeep: Training Day 2 must come through the Day 2 scheduling modal
-  if (stage === 'Training Day 2' && candidate.stage !== 'Training Day 2') {
-    if (candidate.stage !== 'Training Day 1') {
-      return res.status(409).json({
-        error: 'Training Day 2 is only reachable from Training Day 1.',
-        code: 'needs_training_day1',
-      });
-    }
-    return res.status(409).json({
-      error: 'Use the Training Day 2 scheduler to move a candidate into this stage.',
-      code: 'needs_training_day2_modal',
-    });
-  }
-  // Gatekeep: Passed Training must come through the QC-shifts modal
-  if (stage === 'Passed Training' && candidate.stage !== 'Passed Training') {
-    if (candidate.stage !== 'Training Day 2') {
-      return res.status(409).json({
-        error: 'Passed Training is only reachable from Training Day 2.',
-        code: 'needs_training_day2',
-      });
-    }
-    return res.status(409).json({
-      error: 'Use the QC-shifts scheduler to move a candidate into Passed Training.',
-      code: 'needs_qc_shifts_modal',
-    });
-  }
-  // Gatekeep: Hired only from Passed Training
-  if (stage === 'Hired' && candidate.stage !== 'Passed Training') {
-    return res.status(409).json({
-      error: 'Hired is only reachable from Passed Training.',
-      code: 'needs_passed_training',
-    });
   }
   // Gatekeep: rejection reason required when moving to Rejected
   if (stage === 'Rejected' && !String(rejectionReason || '').trim()) {
@@ -2100,6 +2094,206 @@ router.post('/training/sessions/:id/move', async (req, res) => {
               : error.code === 'day_mismatch' ? 400 : 500;
     res.status(code).json({ error: error.message });
   }
+});
+
+// Per-trainee outcome. action = 'advance' | 'fail' | 'no_show'.
+// advance + day=1 → Training Day 2 (needs new session_id in body)
+// advance + day=2 → Passed Training (needs qc_shifts flow afterwards)
+// fail      → Rejected (Failed training / Failed QC based on day)
+// no_show   → No-Show
+router.post('/training/sessions/:id/trainee-outcome', async (req, res) => {
+  const sessionId  = Number(req.params.id);
+  const candidateId = Number(req.body?.candidateId);
+  const action     = String(req.body?.action || '').trim();
+  const nextSessionId = req.body?.nextSessionId ? Number(req.body.nextSessionId) : null;
+  if (!['advance', 'fail', 'no_show'].includes(action)) return res.status(400).json({ error: 'action must be advance/fail/no_show' });
+  if (!Number.isInteger(candidateId)) return res.status(400).json({ error: 'candidateId required' });
+
+  const session = trainingSessions.getSession(sessionId);
+  if (!session) return res.status(404).json({ error: 'Session not found' });
+  const candidate = fetchCandidate(candidateId);
+  if (!candidate) return res.status(404).json({ error: 'Candidate not found' });
+
+  const user = actor(req);
+  const day = Number(session.day);
+  const expectedStage = day === 1 ? 'Training Day 1' : 'Training Day 2';
+  if (candidate.stage !== expectedStage) {
+    return res.status(409).json({ error: `Candidate is in ${candidate.stage}, expected ${expectedStage}.` });
+  }
+
+  // Handle 'advance' separately — needs a target (another session for day1→day2,
+  // or the Passed Training modal flow for day2→passed).
+  if (action === 'advance') {
+    if (day === 1) {
+      if (!nextSessionId) return res.status(400).json({ error: 'nextSessionId required to advance to Day 2' });
+      // Enroll in day2 session, flip stage
+      try {
+        const enrollResult = await trainingSessions.enroll(nextSessionId, candidateId, user);
+        if (enrollResult.session.day !== 2) return res.status(400).json({ error: 'nextSessionId must be a Day 2 session' });
+        db.transaction(() => {
+          db.prepare(`
+            UPDATE candidate_training
+              SET status = 'completed', outcome_at = datetime('now')
+              WHERE candidate_id = ? AND training_session_id = ?
+          `).run(candidateId, sessionId);
+          db.prepare(`
+            UPDATE candidates
+              SET stage = 'Training Day 2',
+                  training_day2_at = ?, training_day2_session_id = ?,
+                  training_day2_event_id = ?, updated_at = datetime('now')
+              WHERE id = ?
+          `).run(enrollResult.session.start_at, enrollResult.session.id, enrollResult.session.calendar_event_id, candidateId);
+          db.prepare(`
+            INSERT INTO stage_history (candidate_id, from_stage, to_stage, changed_by)
+            VALUES (?, 'Training Day 1', 'Training Day 2', ?)
+          `).run(candidateId, user);
+          recordActivity(user, 'trainee_advanced', 'candidate', candidateId, {
+            name: candidate.name, from_session_id: sessionId, to_session_id: nextSessionId,
+          });
+        })();
+        broadcast({ type: 'refresh' });
+        return res.json({ ok: true, nextStage: 'Training Day 2' });
+      } catch (error) {
+        const code = error.code === 'capacity_reached' ? 409 : 500;
+        return res.status(code).json({ error: error.message });
+      }
+    }
+    if (day === 2) {
+      // Day 2 → Passed Training requires the QC-shifts modal. Return the
+      // code that the client already knows how to handle.
+      return res.status(409).json({
+        error: 'Use the QC-shifts scheduler to move the candidate to Passed Training.',
+        code: 'needs_qc_shifts_modal',
+      });
+    }
+  }
+
+  // Fail / No-show — terminal transitions. Log + stage history + outcome.
+  const nextStage = action === 'fail' ? 'Rejected' : 'No-Show';
+  const rejectionReason = action === 'fail'
+    ? (day === 2 ? 'Failed training' : 'Failed training')
+    : null;
+
+  try {
+    db.transaction(() => {
+      db.prepare(`
+        UPDATE candidate_training
+        SET status = ?, outcome_at = datetime('now')
+        WHERE candidate_id = ? AND training_session_id = ?
+      `).run(action === 'fail' ? 'failed' : 'no_show', candidateId, sessionId);
+      db.prepare(`
+        UPDATE candidates
+        SET stage = ?, updated_at = datetime('now')
+        ${action === 'fail' ? ', rejection_reason = ?' : ''}
+        WHERE id = ?
+      `).run(...(action === 'fail' ? [nextStage, rejectionReason, candidateId] : [nextStage, candidateId]));
+      db.prepare(`
+        INSERT INTO stage_history (candidate_id, from_stage, to_stage, changed_by)
+        VALUES (?, ?, ?, ?)
+      `).run(candidateId, expectedStage, nextStage, user);
+      recordActivity(user, `trainee_${action}`, 'candidate', candidateId, {
+        name: candidate.name, session_id: sessionId, day,
+        rejection_reason: rejectionReason || undefined,
+      });
+    })();
+    broadcast({ type: 'refresh' });
+    res.json({ ok: true, nextStage });
+  } catch (error) {
+    console.error('[onboarding] trainee outcome failed:', error.message);
+    res.status(500).json({ error: 'Could not record trainee outcome.' });
+  }
+});
+
+// Reschedule a session (update start/end + calendar event). Attendees stay
+// enrolled and get the Google event update email (sendUpdates=all).
+router.patch('/training/sessions/:id', async (req, res) => {
+  const id = Number(req.params.id);
+  if (!Number.isInteger(id)) return res.status(400).json({ error: 'Invalid id' });
+  const session = trainingSessions.getSession(id);
+  if (!session) return res.status(404).json({ error: 'Session not found' });
+  if (session.status !== 'scheduled') return res.status(409).json({ error: 'Session is not active' });
+
+  const patch = req.body || {};
+  const hasSchedule = patch.date && patch.time;
+  let newStart = null;
+  let newEnd   = null;
+  if (hasSchedule) {
+    if (!/^\d{4}-\d{2}-\d{2}$/.test(patch.date)) return res.status(400).json({ error: 'date must be YYYY-MM-DD' });
+    if (!/^\d{2}:\d{2}$/.test(patch.time))      return res.status(400).json({ error: 'time must be HH:MM' });
+    newStart = new Date(`${patch.date}T${patch.time}:00-05:00`);
+    const duration = Math.max(30, Math.min(600, Number(patch.durationMinutes) || 240));
+    newEnd = new Date(newStart.getTime() + duration * 60000);
+    try {
+      await google.updateInterviewEvent(session.calendar_event_id, {
+        candidate: { name: session.title },
+        start: newStart, end: newEnd,
+        attendees: [],
+        notes: '',
+      });
+    } catch (error) {
+      return res.status(502).json({ error: `Calendar update failed: ${error.message}` });
+    }
+  }
+  const fields = [];
+  const params = [];
+  if (hasSchedule) {
+    fields.push('start_at = ?', 'end_at = ?');
+    params.push(toSqlDate(newStart), toSqlDate(newEnd));
+  }
+  if (patch.trainerName  !== undefined) { fields.push('trainer_name = ?');  params.push(patch.trainerName || null); }
+  if (patch.trainerEmail !== undefined) { fields.push('trainer_email = ?'); params.push(patch.trainerEmail || null); }
+  if (patch.capacity     !== undefined) { fields.push('capacity = ?');      params.push(patch.capacity == null ? null : Number(patch.capacity)); }
+  if (patch.notes        !== undefined) { fields.push('notes = ?');         params.push(patch.notes || null); }
+  if (!fields.length) return res.json({ session });
+  fields.push("updated_at = datetime('now')");
+  params.push(id);
+  db.prepare(`UPDATE training_sessions SET ${fields.join(', ')} WHERE id = ?`).run(...params);
+  recordActivity(actor(req), 'training_session_rescheduled', 'training_session', id, {
+    changed_fields: Object.keys(patch),
+    new_start: newStart?.toISOString(),
+  });
+  broadcast({ type: 'refresh' });
+  res.json({ session: trainingSessions.getSession(id) });
+});
+
+// Cancel a session: delete the calendar event, mark cancelled, remove attendees.
+// Enrolled candidates fall back to Interview Passed (Day 1) or Training Day 1 (Day 2).
+router.post('/training/sessions/:id/cancel', async (req, res) => {
+  const id = Number(req.params.id);
+  if (!Number.isInteger(id)) return res.status(400).json({ error: 'Invalid id' });
+  const session = trainingSessions.getSession(id);
+  if (!session) return res.status(404).json({ error: 'Session not found' });
+
+  if (session.calendar_event_id) {
+    try { await google.cancelEvent(session.calendar_event_id); }
+    catch (error) { console.error('[onboarding] cancelEvent failed:', error.message); }
+  }
+  const rollbackStage = session.day === 2 ? 'Training Day 1' : 'Interview Passed';
+  db.transaction(() => {
+    db.prepare("UPDATE training_sessions SET status = 'cancelled', updated_at = datetime('now') WHERE id = ?").run(id);
+    const enrolled = db.prepare(`
+      SELECT candidate_id FROM candidate_training
+      WHERE training_session_id = ? AND status = 'enrolled'
+    `).all(id);
+    for (const row of enrolled) {
+      db.prepare("UPDATE candidate_training SET status = 'moved', outcome_at = datetime('now') WHERE candidate_id = ? AND training_session_id = ?")
+        .run(row.candidate_id, id);
+      db.prepare(`
+        UPDATE candidates
+        SET stage = ?, updated_at = datetime('now')
+        WHERE id = ?
+      `).run(rollbackStage, row.candidate_id);
+      db.prepare(`
+        INSERT INTO stage_history (candidate_id, from_stage, to_stage, changed_by)
+        VALUES (?, ?, ?, ?)
+      `).run(row.candidate_id, session.day === 2 ? 'Training Day 2' : 'Training Day 1', rollbackStage, actor(req));
+    }
+    recordActivity(actor(req), 'training_session_cancelled', 'training_session', id, {
+      rolled_back: enrolled.length, rollback_stage: rollbackStage,
+    });
+  })();
+  broadcast({ type: 'refresh' });
+  res.json({ ok: true, rolledBack: true });
 });
 
 router.post('/candidates/:id/outcome', async (req, res) => {

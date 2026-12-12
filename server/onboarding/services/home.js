@@ -196,31 +196,25 @@ function getActionQueue({ trackId, me, ownerFilter } = {}) {
     ORDER BY i.start_at ASC LIMIT 25
   `).all(...params, ...ownerParams);
 
-  // 6. Trainees needing attendance for today
-  const todayTraining = db.prepare(`
-    SELECT ts.id AS session_id, ts.title, ts.start_at, ts.num_days,
-      ct.candidate_id, c.name AS candidate_name, ct.attendance_json
+  // 6. Trainees needing attendance for today — new model: each session is
+  // a single Day 1 or Day 2 slot. Flag trainees in a scheduled session
+  // starting today whose attendance is still null.
+  const attendanceToday = db.prepare(`
+    SELECT ts.id AS session_id, ts.title, ts.day, ts.start_at, ts.trainer_name,
+      ct.candidate_id, c.name AS candidate_name, ct.attendance
     FROM training_sessions ts
     JOIN candidate_training ct ON ct.training_session_id = ts.id
     JOIN candidates c ON c.id = ct.candidate_id
     JOIN tracks t ON t.id = c.track_id
-    WHERE ts.status = 'scheduled' AND ct.status = 'enrolled'
-      AND date(ts.start_at) <= date('now')
-      AND date(ts.start_at, '+' || (ts.num_days - 1) || ' days') >= date('now')
+    WHERE ts.status = 'scheduled'
+      AND ct.status = 'enrolled'
+      AND ct.attendance IS NULL
+      AND date(ts.start_at) = date('now')
       AND c.merged_into_candidate_id IS NULL
       ${clause} ${ownerWhere}
+    ORDER BY ts.start_at ASC
     LIMIT 50
   `).all(...params, ...ownerParams);
-  const attendanceToday = todayTraining.filter(row => {
-    try {
-      const start = new Date(`${row.start_at.replace(' ', 'T')}Z`);
-      const today = new Date();
-      const dayIdx = Math.floor((today.setHours(0,0,0,0) - start.setHours(0,0,0,0)) / 86_400_000);
-      if (dayIdx < 0 || dayIdx >= row.num_days) return false;
-      const att = JSON.parse(row.attendance_json || '[]');
-      return !att[dayIdx];
-    } catch { return false; }
-  });
 
   // 7. Unmatched emails (needs attention regardless of owner)
   const unmatched = db.prepare(`
