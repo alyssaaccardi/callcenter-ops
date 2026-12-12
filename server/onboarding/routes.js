@@ -15,6 +15,7 @@ const preflight = require('./services/preflight');
 const home = require('./services/home');
 const compose = require('./email/compose');
 const icsLib = require('./email/ics');
+const pipelineStages = require('./services/pipeline-stages');
 
 const router = express.Router();
 const STAGES = [
@@ -221,7 +222,12 @@ function getBoard() {
     FROM activity_log ORDER BY id DESC LIMIT 30
   `).all().map(row => ({ ...row, payload: JSON.parse(row.payload_json) }));
 
-  return { candidates, tracks, positions, stages: STAGES, activity };
+  // Pipeline stages come from the config table. We return both the full
+  // objects (label, color, modal, template) and a flat key list for callers
+  // that still only need names.
+  const stageRows = pipelineStages.listStages({ activeOnly: true });
+  const stages = stageRows.map(s => s.key);
+  return { candidates, tracks, positions, stages, stageConfig: stageRows, activity };
 }
 
 router.get('/', (req, res) => {
@@ -649,6 +655,89 @@ router.patch('/system/track-settings/:track', requireSuperAdmin, (req, res) => {
     changed_fields: Object.keys(patch),
   });
   res.json({ ok: true, track, settings: merged });
+});
+
+// ─── Pipeline stages config ─────────────────────────────────────────────────
+
+function isOnboardingManager(req) {
+  const role = req.user?.role;
+  const extra = req.user?.additionalRoles || [];
+  return role === 'super_admin' || role === 'onboarding_manager'
+      || extra.includes('super_admin') || extra.includes('onboarding_manager');
+}
+
+function requirePipelineAdmin(req, res, next) {
+  if (!isOnboardingManager(req)) return res.status(403).json({ error: 'Super admin or onboarding manager required' });
+  next();
+}
+
+router.get('/pipeline-stages', (req, res) => {
+  const activeOnly = req.query.active !== 'all';
+  res.json({ stages: pipelineStages.listStages({ activeOnly }) });
+});
+
+router.post('/pipeline-stages', requirePipelineAdmin, (req, res) => {
+  try {
+    const created = pipelineStages.createStage(req.body || {}, actor(req));
+    recordActivity(actor(req), 'pipeline_stage_created', 'pipeline_stage', created.id, {
+      key: created.key, label: created.label,
+    });
+    broadcast({ type: 'refresh' });
+    res.status(201).json({ stage: created });
+  } catch (error) {
+    const code = error.code === 'invalid_input' ? 400
+              : error.code === 'duplicate' ? 409 : 500;
+    res.status(code).json({ error: error.message });
+  }
+});
+
+router.patch('/pipeline-stages/:id', requirePipelineAdmin, (req, res) => {
+  const id = Number(req.params.id);
+  if (!Number.isInteger(id)) return res.status(400).json({ error: 'Invalid id' });
+  try {
+    const updated = pipelineStages.updateStage(id, req.body || {}, actor(req));
+    recordActivity(actor(req), 'pipeline_stage_updated', 'pipeline_stage', id, {
+      changed_fields: Object.keys(req.body || {}),
+      key: updated.key,
+    });
+    broadcast({ type: 'refresh' });
+    res.json({ stage: updated });
+  } catch (error) {
+    const code = error.code === 'not_found' ? 404
+              : error.code === 'invalid_input' ? 400
+              : error.code === 'key_in_use' ? 409 : 500;
+    res.status(code).json({ error: error.message });
+  }
+});
+
+router.post('/pipeline-stages/:id/deactivate', requirePipelineAdmin, (req, res) => {
+  const id = Number(req.params.id);
+  if (!Number.isInteger(id)) return res.status(400).json({ error: 'Invalid id' });
+  try {
+    pipelineStages.deactivateStage(id);
+    recordActivity(actor(req), 'pipeline_stage_deactivated', 'pipeline_stage', id, {});
+    broadcast({ type: 'refresh' });
+    res.json({ ok: true });
+  } catch (error) {
+    const code = error.code === 'not_found' ? 404
+              : error.code === 'stage_in_use' ? 409 : 500;
+    res.status(code).json({ error: error.message });
+  }
+});
+
+router.post('/pipeline-stages/reorder', requirePipelineAdmin, (req, res) => {
+  const orderedIds = Array.isArray(req.body?.orderedIds) ? req.body.orderedIds : [];
+  if (!orderedIds.length) return res.status(400).json({ error: 'orderedIds required' });
+  try {
+    pipelineStages.reorder(orderedIds, actor(req));
+    recordActivity(actor(req), 'pipeline_stages_reordered', 'pipeline_stage', null, {
+      count: orderedIds.length,
+    });
+    broadcast({ type: 'refresh' });
+    res.json({ ok: true });
+  } catch (error) {
+    res.status(500).json({ error: error.message });
+  }
 });
 
 // ─── Email preview + test send ──────────────────────────────────────────────
@@ -1535,53 +1624,119 @@ async function renderTrainingDayEmail({ candidate, trainingDay, user }) {
   };
 }
 
-// Preview endpoints — returns merge-rendered subject/body so the UI can show
-// the candidate exactly what will send before they confirm.
-router.post('/candidates/:id/training-day1/preview', (req, res) => {
+// Helper: resolve inputs into a { session (resolved or new-draft), start, end,
+// trainerName, meetLink } shape that both preview and commit flows can use.
+// Preview with a sessionId uses the session's real Meet link; preview with a
+// "new session" shape uses a placeholder since no event has been created yet.
+function resolveDayScheduleInput(req, day) {
+  const body = req.body || {};
+  if (body.sessionId) {
+    const session = require('./services/training-sessions').getSession(Number(body.sessionId));
+    if (!session) return { error: 'Session not found' };
+    if (Number(session.day) !== day) return { error: `That session is Day ${session.day}, not Day ${day}` };
+    if (session.status !== 'scheduled') return { error: 'Session is not active' };
+    return {
+      mode: 'existing',
+      session,
+      start: new Date(`${session.start_at.replace(' ', 'T')}Z`),
+      end:   new Date(`${session.end_at.replace(' ', 'T')}Z`),
+      trainerName: session.trainer_name,
+      meetLink: session.meet_link,
+    };
+  }
+  const parsed = parseTrainingDayInput(body);
+  if (parsed.error) return { error: parsed.error };
+  return {
+    mode: 'new',
+    session: null,
+    start: parsed.start,
+    end: parsed.end,
+    trainerName: body.trainerName || null,
+    trainerEmail: body.trainerEmail || null,
+    capacity: body.capacity != null ? Number(body.capacity) : null,
+    meetLink: null, // created at commit time
+  };
+}
+
+async function renderComposedTrainingEmail({ candidate, day, start, trainerName, meetLink, user }) {
+  const usersFile = (() => { try { return JSON.parse(fs.readFileSync(USERS_FILE, 'utf8')); } catch (_) { return {}; } })();
+  const trackSettings = (() => {
+    try {
+      const row = db.prepare("SELECT value FROM settings WHERE key = 'track_settings_json'").get();
+      const map = JSON.parse(row?.value || '{}');
+      return map[candidate.track] || map.US;
+    } catch (_) { return null; }
+  })();
+  const ctx = compose.buildContext({
+    candidate, user, usersFile, trackSettings,
+    applicationBaseUrl: APPLICATION_BASE_URL,
+    trainingDay: {
+      day, start,
+      trainer_name: trainerName || 'Your Training Specialist',
+      meet_link: meetLink || 'https://meet.google.com/pending-at-send-time',
+    },
+  });
+  return compose.composeByKey(day === 1 ? 'training_day1' : 'training_day2', ctx);
+}
+
+// Preview endpoints
+router.post('/candidates/:id/training-day1/preview', async (req, res) => {
   const candidateId = Number(req.params.id);
   if (!Number.isInteger(candidateId)) return res.status(400).json({ error: 'Invalid candidate id' });
   const candidate = fetchCandidate(candidateId);
   if (!candidate) return res.status(404).json({ error: 'Candidate not found' });
-  const parsed = parseTrainingDayInput(req.body || {});
-  if (parsed.error) return res.status(400).json({ error: parsed.error });
+  const resolved = resolveDayScheduleInput(req, 1);
+  if (resolved.error) return res.status(400).json({ error: resolved.error });
 
-  const trainingDay = { day: 1, date: parsed.start, link: req.body?.meetLink || '' };
-  (async () => {
-    try {
-      const rendered = await renderTrainingDayEmail({
-        candidate, trainingDay, user: actor(req),
-      });
-      res.json(rendered);
-    } catch (error) {
-      console.error('[onboarding] day1 preview failed:', error.message);
-      res.status(500).json({ error: error.message || 'Could not render preview' });
-    }
-  })();
+  try {
+    const result = await renderComposedTrainingEmail({
+      candidate, day: 1,
+      start: resolved.start, trainerName: resolved.trainerName, meetLink: resolved.meetLink,
+      user: actor(req),
+    });
+    res.json({
+      to: candidate.email || '',
+      subject: result.subject,
+      html: result.html,
+      text: result.text,
+      session: resolved.session,
+      mode: resolved.mode,
+    });
+  } catch (error) {
+    console.error('[onboarding] day1 preview failed:', error.message);
+    res.status(500).json({ error: error.message || 'Could not render preview' });
+  }
 });
 
-router.post('/candidates/:id/training-day2/preview', (req, res) => {
+router.post('/candidates/:id/training-day2/preview', async (req, res) => {
   const candidateId = Number(req.params.id);
   if (!Number.isInteger(candidateId)) return res.status(400).json({ error: 'Invalid candidate id' });
   const candidate = fetchCandidate(candidateId);
   if (!candidate) return res.status(404).json({ error: 'Candidate not found' });
-  const parsed = parseTrainingDayInput(req.body || {});
-  if (parsed.error) return res.status(400).json({ error: parsed.error });
+  const resolved = resolveDayScheduleInput(req, 2);
+  if (resolved.error) return res.status(400).json({ error: resolved.error });
 
-  const trainingDay = { day: 2, date: parsed.start, link: req.body?.meetLink || '' };
-  (async () => {
-    try {
-      const rendered = await renderTrainingDayEmail({
-        candidate, trainingDay, user: actor(req),
-      });
-      res.json(rendered);
-    } catch (error) {
-      console.error('[onboarding] day2 preview failed:', error.message);
-      res.status(500).json({ error: error.message || 'Could not render preview' });
-    }
-  })();
+  try {
+    const result = await renderComposedTrainingEmail({
+      candidate, day: 2,
+      start: resolved.start, trainerName: resolved.trainerName, meetLink: resolved.meetLink,
+      user: actor(req),
+    });
+    res.json({
+      to: candidate.email || '',
+      subject: result.subject,
+      html: result.html,
+      text: result.text,
+      session: resolved.session,
+      mode: resolved.mode,
+    });
+  } catch (error) {
+    console.error('[onboarding] day2 preview failed:', error.message);
+    res.status(500).json({ error: error.message || 'Could not render preview' });
+  }
 });
 
-router.post('/candidates/:id/passed-training/preview', (req, res) => {
+router.post('/candidates/:id/passed-training/preview', async (req, res) => {
   const candidateId = Number(req.params.id);
   if (!Number.isInteger(candidateId)) return res.status(400).json({ error: 'Invalid candidate id' });
   const candidate = fetchCandidate(candidateId);
@@ -1590,203 +1745,166 @@ router.post('/candidates/:id/passed-training/preview', (req, res) => {
   if (parsed.error) return res.status(400).json({ error: parsed.error });
 
   const user = actor(req);
-  const template = templates.getTemplate('passed_training', { track: candidate.track, position: candidate.position });
-  const merge = templates.buildMergeContext({
-    candidate,
-    sender: { name: user, email: user },
-    applicationBaseUrl: APPLICATION_BASE_URL,
-    qcShifts: parsed.shifts,
-  });
-  res.json({
-    to: candidate.email || '',
-    subject: templates.render(template.subject, merge),
-    body: templates.render(template.body, merge),
-    templateKey: template.key,
-    templateVersion: template.version,
-  });
+  const usersFile = (() => { try { return JSON.parse(fs.readFileSync(USERS_FILE, 'utf8')); } catch (_) { return {}; } })();
+  const trackSettings = (() => {
+    try {
+      const row = db.prepare("SELECT value FROM settings WHERE key = 'track_settings_json'").get();
+      const map = JSON.parse(row?.value || '{}');
+      return map[candidate.track] || map.US;
+    } catch (_) { return null; }
+  })();
+  try {
+    const qcShifts = parsed.shifts.map(s => ({
+      start: new Date(`${s.start_at.replace(' ', 'T')}Z`),
+      end:   new Date(`${s.end_at.replace(' ', 'T')}Z`),
+    }));
+    const ctx = compose.buildContext({
+      candidate, user, usersFile, trackSettings,
+      applicationBaseUrl: APPLICATION_BASE_URL,
+      qcShifts,
+    });
+    const result = await compose.composeByKey('passed_training', ctx);
+    res.json({
+      to: candidate.email || '',
+      subject: result.subject,
+      html: result.html,
+      text: result.text,
+    });
+  } catch (error) {
+    console.error('[onboarding] passed_training preview failed:', error.message);
+    res.status(500).json({ error: error.message || 'Could not render preview' });
+  }
 });
 
 // Commit endpoints — create calendar event, persist to candidate record,
 // transition stage, send email. All DB writes happen in a single transaction
 // after the calendar/email external calls settle.
 
-router.post('/candidates/:id/training-day1', async (req, res) => {
+async function commitTrainingDay(req, res, day) {
+  const trainingSessionsLib = require('./services/training-sessions');
   const candidateId = Number(req.params.id);
   if (!Number.isInteger(candidateId)) return res.status(400).json({ error: 'Invalid candidate id' });
   const candidate = fetchCandidate(candidateId);
   if (!candidate) return res.status(404).json({ error: 'Candidate not found' });
-  if (candidate.stage !== 'Interview Passed') {
-    return res.status(409).json({ error: 'Candidate must be in Interview Passed to schedule Training Day 1.' });
+
+  const requiredStage = day === 1 ? 'Interview Passed' : 'Training Day 1';
+  if (candidate.stage !== requiredStage) {
+    return res.status(409).json({ error: `Candidate must be in ${requiredStage} to schedule Training Day ${day}.` });
   }
 
-  const parsed = parseTrainingDayInput(req.body || {});
-  if (parsed.error) return res.status(400).json({ error: parsed.error });
-
-  const subject = String(req.body?.subject || '').trim();
-  const body    = String(req.body?.body    || '').trim();
-  if (!subject || !body) return res.status(400).json({ error: 'Email subject and body are required.' });
+  const resolved = resolveDayScheduleInput(req, day);
+  if (resolved.error) return res.status(400).json({ error: resolved.error });
 
   const user = actor(req);
-  let eventId, meetLink;
-  try {
-    const event = await google.createCandidateTrainingEvent({
-      candidate,
-      start: parsed.start,
-      end:   parsed.end,
-      dayLabel: 'Training Day 1',
-      trackName: candidate.track,
-    });
-    eventId = event.eventId;
-    meetLink = event.meetLink;
-  } catch (error) {
-    console.error('[onboarding] createCandidateTrainingEvent (day1) failed:', error.message);
-    return res.status(502).json({ error: 'Could not create the Training Day 1 calendar event. Try again.' });
+
+  // If creating a new session, do it now so the real Meet link lives in the
+  // composed email. Then enroll either way.
+  let session = resolved.session;
+  if (!session) {
+    try {
+      session = await trainingSessionsLib.createSession({
+        track: candidate.track || 'US',
+        day,
+        start: resolved.start, end: resolved.end,
+        trainerName: resolved.trainerName,
+        trainerEmail: resolved.trainerEmail,
+        capacity: resolved.capacity,
+      }, user);
+      recordActivity(user, 'training_session_created', 'training_session', session.id, {
+        day, start: session.start_at, capacity: session.capacity,
+      });
+    } catch (error) {
+      console.error(`[onboarding] training day${day} create-session failed:`, error.message);
+      return res.status(502).json({ error: `Could not create the Training Day ${day} session. Try again.` });
+    }
   }
 
-  const renderedBody = body.replace(/\{\{\s*training_day1_link\s*\}\}/gi, meetLink || '');
+  // Enroll candidate (adds them as calendar attendee)
+  try {
+    await trainingSessionsLib.enroll(session.id, candidateId, user);
+  } catch (error) {
+    console.error(`[onboarding] training day${day} enroll failed:`, error.message);
+    const code = error.code === 'capacity_reached' ? 409 : 500;
+    return res.status(code).json({ error: error.message });
+  }
+
+  // Compose and send the email with the REAL Meet link
   let emailMessageId = null;
   let emailError = null;
   if (candidate.email) {
     try {
-      const template = templates.getTemplate('training_day1', { track: candidate.track, position: candidate.position });
+      const result = await renderComposedTrainingEmail({
+        candidate, day,
+        start: resolved.start,
+        trainerName: session.trainer_name,
+        meetLink: session.meet_link,
+        user,
+      });
       const sent = await gmail.sendCompose({
         to: candidate.email,
-        subject,
-        body: renderedBody,
+        subject: result.subject,
+        html:    result.html,
+        plainBody: result.text,
         sentByUser: user,
         candidateId,
-        templateKey: 'training_day1',
-        templateVersion: template?.version || null,
+        templateKey: day === 1 ? 'training_day1' : 'training_day2',
       });
       emailMessageId = sent.messageId;
     } catch (error) {
       emailError = error.message || 'Email send failed';
-      console.error('[onboarding] training_day1 email failed:', emailError);
+      console.error(`[onboarding] training_day${day} email failed:`, emailError);
     }
   }
 
+  // Persist candidate stage + per-day timestamp + session link
   try {
     const persist = db.transaction(() => {
-      db.prepare(`
-        UPDATE candidates
-        SET stage = 'Training Day 1',
-            training_day1_at = ?,
-            training_day1_event_id = ?,
-            updated_at = datetime('now')
-        WHERE id = ?
-      `).run(toSqlDate(parsed.start), eventId, candidateId);
+      if (day === 1) {
+        db.prepare(`
+          UPDATE candidates
+          SET stage = 'Training Day 1',
+              training_day1_at = ?, training_day1_session_id = ?,
+              training_day1_event_id = ?,
+              updated_at = datetime('now')
+          WHERE id = ?
+        `).run(session.start_at, session.id, session.calendar_event_id, candidateId);
+      } else {
+        db.prepare(`
+          UPDATE candidates
+          SET stage = 'Training Day 2',
+              training_day2_at = ?, training_day2_session_id = ?,
+              training_day2_event_id = ?,
+              updated_at = datetime('now')
+          WHERE id = ?
+        `).run(session.start_at, session.id, session.calendar_event_id, candidateId);
+      }
       db.prepare(`
         INSERT INTO stage_history (candidate_id, from_stage, to_stage, changed_by)
-        VALUES (?, ?, 'Training Day 1', ?)
-      `).run(candidateId, candidate.stage, user);
-      recordActivity(user, 'training_day1_scheduled', 'candidate', candidateId, {
+        VALUES (?, ?, ?, ?)
+      `).run(candidateId, candidate.stage, `Training Day ${day}`, user);
+      recordActivity(user, `training_day${day}_scheduled`, 'candidate', candidateId, {
         name: candidate.name,
-        start: parsed.start.toISOString(),
-        event_id: eventId,
-        meet_link: meetLink,
+        session_id: session.id,
+        start: session.start_at,
+        meet_link: session.meet_link,
         email_sent: Boolean(emailMessageId),
       });
     });
     persist();
     broadcast({ type: 'refresh' });
     res.status(201).json({
-      ok: true, eventId, meetLink,
+      ok: true,
+      session,
       emailSent: Boolean(emailMessageId), emailError,
     });
   } catch (error) {
-    console.error('[onboarding] training_day1 persist failed:', error.message);
-    res.status(500).json({ error: 'Could not save Training Day 1 record.' });
+    console.error(`[onboarding] training_day${day} persist failed:`, error.message);
+    res.status(500).json({ error: `Could not save Training Day ${day} record.` });
   }
-});
+}
 
-router.post('/candidates/:id/training-day2', async (req, res) => {
-  const candidateId = Number(req.params.id);
-  if (!Number.isInteger(candidateId)) return res.status(400).json({ error: 'Invalid candidate id' });
-  const candidate = fetchCandidate(candidateId);
-  if (!candidate) return res.status(404).json({ error: 'Candidate not found' });
-  if (candidate.stage !== 'Training Day 1') {
-    return res.status(409).json({ error: 'Candidate must be in Training Day 1 to schedule Training Day 2.' });
-  }
-
-  const parsed = parseTrainingDayInput(req.body || {});
-  if (parsed.error) return res.status(400).json({ error: parsed.error });
-
-  const subject = String(req.body?.subject || '').trim();
-  const body    = String(req.body?.body    || '').trim();
-  if (!subject || !body) return res.status(400).json({ error: 'Email subject and body are required.' });
-
-  const user = actor(req);
-  let eventId, meetLink;
-  try {
-    const event = await google.createCandidateTrainingEvent({
-      candidate,
-      start: parsed.start,
-      end:   parsed.end,
-      dayLabel: 'Training Day 2',
-      trackName: candidate.track,
-    });
-    eventId = event.eventId;
-    meetLink = event.meetLink;
-  } catch (error) {
-    console.error('[onboarding] createCandidateTrainingEvent (day2) failed:', error.message);
-    return res.status(502).json({ error: 'Could not create the Training Day 2 calendar event. Try again.' });
-  }
-
-  const renderedBody = body.replace(/\{\{\s*training_day2_link\s*\}\}/gi, meetLink || '');
-  let emailMessageId = null;
-  let emailError = null;
-  if (candidate.email) {
-    try {
-      const template = templates.getTemplate('training_day2', { track: candidate.track, position: candidate.position });
-      const sent = await gmail.sendCompose({
-        to: candidate.email,
-        subject,
-        body: renderedBody,
-        sentByUser: user,
-        candidateId,
-        templateKey: 'training_day2',
-        templateVersion: template?.version || null,
-      });
-      emailMessageId = sent.messageId;
-    } catch (error) {
-      emailError = error.message || 'Email send failed';
-      console.error('[onboarding] training_day2 email failed:', emailError);
-    }
-  }
-
-  try {
-    const persist = db.transaction(() => {
-      db.prepare(`
-        UPDATE candidates
-        SET stage = 'Training Day 2',
-            training_day2_at = ?,
-            training_day2_event_id = ?,
-            updated_at = datetime('now')
-        WHERE id = ?
-      `).run(toSqlDate(parsed.start), eventId, candidateId);
-      db.prepare(`
-        INSERT INTO stage_history (candidate_id, from_stage, to_stage, changed_by)
-        VALUES (?, 'Training Day 1', 'Training Day 2', ?)
-      `).run(candidateId, user);
-      recordActivity(user, 'training_day2_scheduled', 'candidate', candidateId, {
-        name: candidate.name,
-        start: parsed.start.toISOString(),
-        event_id: eventId,
-        meet_link: meetLink,
-        email_sent: Boolean(emailMessageId),
-      });
-    });
-    persist();
-    broadcast({ type: 'refresh' });
-    res.status(201).json({
-      ok: true, eventId, meetLink,
-      emailSent: Boolean(emailMessageId), emailError,
-    });
-  } catch (error) {
-    console.error('[onboarding] training_day2 persist failed:', error.message);
-    res.status(500).json({ error: 'Could not save Training Day 2 record.' });
-  }
-});
+router.post('/candidates/:id/training-day1', async (req, res) => commitTrainingDay(req, res, 1));
+router.post('/candidates/:id/training-day2', async (req, res) => commitTrainingDay(req, res, 2));
 
 router.post('/candidates/:id/passed-training', async (req, res) => {
   const candidateId = Number(req.params.id);
@@ -1799,10 +1917,6 @@ router.post('/candidates/:id/passed-training', async (req, res) => {
 
   const parsed = parseQcShiftsInput(req.body?.shifts);
   if (parsed.error) return res.status(400).json({ error: parsed.error });
-
-  const subject = String(req.body?.subject || '').trim();
-  const body    = String(req.body?.body    || '').trim();
-  if (!subject || !body) return res.status(400).json({ error: 'Email subject and body are required.' });
 
   const user = actor(req);
   const shiftEventIds = [];
@@ -1820,7 +1934,6 @@ router.post('/candidates/:id/passed-training', async (req, res) => {
       shiftEventIds.push(eventId);
     } catch (error) {
       shiftErrors.push(`Shift ${i + 1}: ${error.message}`);
-      // Best-effort rollback of any already-created shifts
       for (const id of shiftEventIds) {
         try { await google.cancelEvent(id); } catch (_) {}
       }
@@ -1832,15 +1945,32 @@ router.post('/candidates/:id/passed-training', async (req, res) => {
   let emailError = null;
   if (candidate.email) {
     try {
-      const template = templates.getTemplate('passed_training', { track: candidate.track, position: candidate.position });
+      const usersFile = (() => { try { return JSON.parse(fs.readFileSync(USERS_FILE, 'utf8')); } catch (_) { return {}; } })();
+      const trackSettings = (() => {
+        try {
+          const row = db.prepare("SELECT value FROM settings WHERE key = 'track_settings_json'").get();
+          const map = JSON.parse(row?.value || '{}');
+          return map[candidate.track] || map.US;
+        } catch (_) { return null; }
+      })();
+      const qcShiftObjs = parsed.shifts.map(s => ({
+        start: new Date(`${s.start_at.replace(' ', 'T')}Z`),
+        end:   new Date(`${s.end_at.replace(' ', 'T')}Z`),
+      }));
+      const ctx = compose.buildContext({
+        candidate, user, usersFile, trackSettings,
+        applicationBaseUrl: APPLICATION_BASE_URL,
+        qcShifts: qcShiftObjs,
+      });
+      const result = await compose.composeByKey('passed_training', ctx);
       const sent = await gmail.sendCompose({
         to: candidate.email,
-        subject,
-        body,
+        subject: result.subject,
+        html:    result.html,
+        plainBody: result.text,
         sentByUser: user,
         candidateId,
         templateKey: 'passed_training',
-        templateVersion: template?.version || null,
       });
       emailMessageId = sent.messageId;
     } catch (error) {
@@ -1883,6 +2013,88 @@ router.post('/candidates/:id/passed-training', async (req, res) => {
   } catch (error) {
     console.error('[onboarding] passed_training persist failed:', error.message);
     res.status(500).json({ error: 'Could not save Passed Training record.' });
+  }
+});
+
+// ─── Group training sessions ────────────────────────────────────────────────
+
+const trainingSessions = require('./services/training-sessions');
+
+router.get('/training/sessions', (req, res) => {
+  const track = req.query.track || 'US';
+  const day = req.query.day ? Number(req.query.day) : null;
+  const from = req.query.from || toSqlDate(new Date());
+  const through = req.query.through || null;
+  res.json({ sessions: trainingSessions.listSessions({ track, day, from, through }) });
+});
+
+router.get('/training/sessions/:id', (req, res) => {
+  const id = Number(req.params.id);
+  if (!Number.isInteger(id)) return res.status(400).json({ error: 'Invalid id' });
+  const session = trainingSessions.getSession(id);
+  if (!session) return res.status(404).json({ error: 'Not found' });
+  const roster = trainingSessions.getRoster(id);
+  res.json({ session, roster });
+});
+
+router.post('/training/sessions', async (req, res) => {
+  const { track, day, date, time, durationMinutes, trainerName, trainerEmail, capacity, notes } = req.body || {};
+  if (![1, 2].includes(Number(day))) return res.status(400).json({ error: 'day must be 1 or 2' });
+  if (!/^\d{4}-\d{2}-\d{2}$/.test(String(date))) return res.status(400).json({ error: 'date must be YYYY-MM-DD' });
+  if (!/^\d{2}:\d{2}$/.test(String(time))) return res.status(400).json({ error: 'time must be HH:MM' });
+
+  const start = new Date(`${date}T${time}:00-05:00`);
+  const duration = Math.max(30, Math.min(600, Number(durationMinutes) || 240));
+  const end = new Date(start.getTime() + duration * 60000);
+  try {
+    const session = await trainingSessions.createSession({
+      track: track || 'US', day: Number(day), start, end,
+      trainerName, trainerEmail, capacity, notes,
+    }, actor(req));
+    recordActivity(actor(req), 'training_session_created', 'training_session', session.id, {
+      day: session.day, start: session.start_at, capacity: session.capacity,
+    });
+    broadcast({ type: 'refresh' });
+    res.status(201).json({ session });
+  } catch (error) {
+    const code = error.code === 'calendar_create_failed' ? 502 : 500;
+    res.status(code).json({ error: error.message });
+  }
+});
+
+router.post('/training/sessions/:id/attendance', (req, res) => {
+  const id = Number(req.params.id);
+  if (!Number.isInteger(id)) return res.status(400).json({ error: 'Invalid id' });
+  const { candidateId, attendance, notes } = req.body || {};
+  if (!candidateId) return res.status(400).json({ error: 'candidateId required' });
+  try {
+    trainingSessions.updateAttendance(id, Number(candidateId), attendance, notes);
+    recordActivity(actor(req), 'training_attendance_marked', 'training_session', id, {
+      candidate_id: Number(candidateId), attendance,
+    });
+    broadcast({ type: 'refresh' });
+    res.json({ ok: true });
+  } catch (error) {
+    res.status(400).json({ error: error.message });
+  }
+});
+
+router.post('/training/sessions/:id/move', async (req, res) => {
+  const fromId = Number(req.params.id);
+  const toId = Number(req.body?.toSessionId);
+  const candidateId = Number(req.body?.candidateId);
+  if (!fromId || !toId || !candidateId) return res.status(400).json({ error: 'from/to session ids and candidateId required' });
+  try {
+    const result = await trainingSessions.moveCandidate(fromId, toId, candidateId);
+    recordActivity(actor(req), 'training_candidate_moved', 'candidate', candidateId, {
+      from_session_id: fromId, to_session_id: toId,
+    });
+    broadcast({ type: 'refresh' });
+    res.json({ ok: true, ...result });
+  } catch (error) {
+    const code = error.code === 'not_found' ? 404
+              : error.code === 'day_mismatch' ? 400 : 500;
+    res.status(code).json({ error: error.message });
   }
 });
 

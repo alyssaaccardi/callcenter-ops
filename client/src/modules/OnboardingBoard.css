@@ -505,6 +505,68 @@
 .tsp-test-buttons { display: flex; flex-wrap: wrap; gap: 8px; margin-top: 4px; }
 .tsp-test-buttons button { display: inline-flex; align-items: center; gap: 6px; }
 
+/* Training Transition — pick/create tabs + session list + preview */
+.ttm-submode { display: flex; gap: 6px; padding: 2px; border: 1px solid var(--border); border-radius: var(--r-md); background: var(--surface-sunken); width: fit-content; }
+.ttm-submode button { padding: 6px 12px; border: 0; background: transparent; color: var(--text-muted); border-radius: var(--r-sm); font: 600 12px var(--font-sans); cursor: pointer; display: inline-flex; align-items: center; gap: 5px; }
+.ttm-submode button:hover:not(:disabled) { color: var(--text); }
+.ttm-submode button.is-active { background: var(--surface); color: var(--text-strong); box-shadow: 0 1px 2px rgba(0,0,0,.08); }
+.ttm-submode button:disabled { opacity: .4; cursor: not-allowed; }
+.ttm-session-list { display: flex; flex-direction: column; gap: 6px; max-height: 280px; overflow-y: auto; }
+.ttm-session-row { display: flex; align-items: center; gap: 10px; padding: 10px 12px; border: 1px solid var(--border); border-radius: var(--r-sm); background: var(--surface); cursor: pointer; }
+.ttm-session-row:hover { background: var(--surface-sunken); }
+.ttm-session-row.is-selected { border-color: var(--royal-600); background: var(--royal-050); }
+.ttm-session-row.is-full { opacity: .5; cursor: not-allowed; }
+.ttm-session-row input { margin: 0; }
+.ttm-session-main { flex: 1; display: flex; flex-direction: column; gap: 2px; }
+.ttm-session-title { display: inline-flex; align-items: center; gap: 6px; font: 600 13px var(--font-sans); color: var(--text); }
+.ttm-session-full { font: 600 10px var(--font-mono); color: #B45309; text-transform: uppercase; letter-spacing: .05em; }
+.ttm-preview-meta { padding: 10px 12px; background: var(--surface-sunken); border-radius: var(--r-sm); font: 400 12px var(--font-sans); color: var(--text); display: flex; flex-direction: column; gap: 2px; }
+.ttm-preview-meta strong { color: var(--text-muted); font-weight: 650; margin-right: 6px; }
+.ttm-preview-frame { border: 1px solid var(--border); border-radius: var(--r-sm); overflow: hidden; }
+
+/* Pipeline Stages Panel */
+.psp { display: flex; flex-direction: column; gap: 14px; }
+.psp-loading { display: flex; align-items: center; gap: 8px; padding: 24px; color: var(--text-muted); }
+.psp-head { display: flex; justify-content: space-between; align-items: flex-start; gap: 16px; padding-bottom: 14px; border-bottom: 1px solid var(--border); }
+.psp-head h3 { margin: 0 0 4px; font: 650 15px var(--font-sans); color: var(--text-strong); }
+.psp-sub { margin: 0; color: var(--text-muted); font-size: 12px; line-height: 1.5; max-width: 620px; }
+.psp-head-actions { display: flex; align-items: center; gap: 10px; flex-shrink: 0; }
+.psp-toggle { display: inline-flex; align-items: center; gap: 5px; font-size: 12px; color: var(--text-muted); cursor: pointer; }
+.psp-table { display: flex; flex-direction: column; border: 1px solid var(--border); border-radius: var(--r-md); overflow: hidden; }
+.psp-table-head, .psp-row {
+  display: grid;
+  grid-template-columns: 60px 110px minmax(120px, 1fr) 100px 150px 130px 110px 50px 40px;
+  gap: 8px; align-items: center;
+  padding: 8px 10px;
+}
+.psp-table-head { background: var(--surface-sunken); font: 650 10px var(--font-mono); color: var(--text-muted); text-transform: uppercase; letter-spacing: .06em; }
+.psp-row { border-top: 1px solid var(--border); background: var(--surface); }
+.psp-row.is-inactive { opacity: .5; }
+.psp-order { display: flex; align-items: center; gap: 2px; }
+.psp-order-num { font: 600 11px var(--font-mono); color: var(--text-muted); width: 20px; }
+.psp-order button { padding: 2px; border: 1px solid var(--border); background: var(--surface); border-radius: 4px; color: var(--text-muted); cursor: pointer; display: inline-flex; }
+.psp-order button:disabled { opacity: .3; cursor: not-allowed; }
+.psp-key { padding: 3px 6px; border-radius: 4px; background: var(--surface-sunken); font: 500 11px var(--font-mono); color: var(--text); }
+.psp-input { padding: 5px 7px; border: 1px solid var(--border); border-radius: var(--r-sm); background: var(--surface); color: var(--text); font: 400 12px var(--font-sans); min-width: 0; }
+.psp-color-cell { display: flex; align-items: center; gap: 6px; }
+.psp-color-cell input[type="color"] { width: 28px; height: 24px; padding: 0; border: 1px solid var(--border); border-radius: 4px; cursor: pointer; }
+.psp-color-cell code { font: 500 10px var(--font-mono); color: var(--text-muted); }
+.psp-cell-center { display: flex; align-items: center; justify-content: center; }
+.psp-actions { display: flex; align-items: center; justify-content: center; gap: 4px; }
+.psp-icon-btn { padding: 4px; border: 0; background: transparent; color: var(--text-muted); cursor: pointer; border-radius: 4px; }
+.psp-icon-btn:hover { background: var(--surface-sunken); color: #dc2626; }
+.psp-new { padding: 16px; border: 1px dashed var(--border); border-radius: var(--r-md); background: var(--surface-sunken); display: flex; flex-direction: column; gap: 12px; }
+.psp-new h4 { margin: 0; font: 650 13px var(--font-sans); color: var(--text-strong); display: flex; align-items: center; gap: 5px; }
+.psp-new-grid { display: grid; grid-template-columns: repeat(auto-fit, minmax(180px, 1fr)); gap: 10px 14px; }
+.psp-new-grid label { display: flex; flex-direction: column; gap: 4px; font: 600 11px var(--font-sans); color: var(--text-muted); text-transform: uppercase; letter-spacing: .04em; }
+.psp-new-grid label small { font-weight: 400; text-transform: none; letter-spacing: 0; }
+.psp-new-grid input, .psp-new-grid select { padding: 7px 9px; border: 1px solid var(--border); border-radius: var(--r-sm); background: var(--surface); color: var(--text); font: 400 13px var(--font-sans); }
+.psp-checkbox { flex-direction: row !important; align-items: center !important; gap: 6px !important; font-size: 12px !important; text-transform: none !important; letter-spacing: 0 !important; }
+.psp-new-actions { display: flex; justify-content: flex-end; gap: 8px; }
+@media (max-width: 1100px) {
+  .psp-table-head, .psp-row { grid-template-columns: 1fr; gap: 4px; }
+}
+
 /* Candidate drawer */
 .cdrawer-backdrop { position: fixed; inset: 0; z-index: 900; background: rgba(17, 24, 28, .45); display: flex; justify-content: flex-end; }
 .cdrawer { width: min(100%, 520px); height: 100vh; background: var(--surface); box-shadow: -4px 0 30px rgba(0,0,0,.15); display: flex; flex-direction: column; animation: cdrawer-slide .2s ease-out; }

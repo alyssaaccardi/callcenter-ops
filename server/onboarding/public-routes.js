@@ -142,6 +142,25 @@ function build({ broadcast }) {
   const notify = broadcastFactory(broadcast);
 
   router.get('/:token/bootstrap', readLimiter, (req, res) => {
+    // Demo mode — the "sample-token" link in test emails lets staff see the
+    // applicant experience without a real candidate record. Read-only.
+    if (req.params.token === 'sample-token') {
+      const form = db.prepare('SELECT * FROM application_forms WHERE active = 1 ORDER BY id LIMIT 1').get();
+      if (!form) return res.json({ status: 'demo', demo: true, message: 'No active application form configured.' });
+      return res.json({
+        status: 'open',
+        demo: true,
+        form: {
+          id: form.id,
+          version: form.version,
+          schema: JSON.parse(form.schema_json),
+        },
+        candidate: { id: null, name: 'Sample Candidate', position: 'Call Center Operator', track: 'US' },
+        draft: {},
+        currentSection: 0,
+        lastSavedAt: null,
+      });
+    }
     const candidate = findCandidateByToken(req.params.token);
     if (!candidate) return res.status(404).json({ error: 'not_found', code: 'not_found' });
     if (isExpired(candidate)) {
@@ -170,6 +189,7 @@ function build({ broadcast }) {
   });
 
   router.post('/:token/draft', writeLimiter, express.json({ limit: '2mb' }), (req, res) => {
+    if (req.params.token === 'sample-token') return res.json({ ok: true, demo: true });
     const candidate = findCandidateByToken(req.params.token);
     if (!candidate) return res.status(404).json({ error: 'not_found' });
     if (isExpired(candidate)) return res.status(410).json({ error: 'expired' });
@@ -196,6 +216,7 @@ function build({ broadcast }) {
   });
 
   router.post('/:token/upload', writeLimiter, (req, res, next) => {
+    if (req.params.token === 'sample-token') return res.status(403).json({ error: 'Uploads disabled in sample preview.' });
     upload.single('file')(req, res, (err) => {
       if (err) return res.status(400).json({ error: err.message || 'Upload rejected' });
       next();
@@ -227,6 +248,7 @@ function build({ broadcast }) {
   });
 
   router.post('/:token/submit', writeLimiter, express.json({ limit: '2mb' }), async (req, res) => {
+    if (req.params.token === 'sample-token') return res.status(403).json({ error: 'Submission disabled in sample preview.' });
     const candidate = findCandidateByToken(req.params.token);
     if (!candidate) return res.status(404).json({ error: 'not_found' });
     if (isExpired(candidate)) return res.status(410).json({ error: 'expired' });

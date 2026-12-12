@@ -334,6 +334,15 @@ export default function PublicApplyPage() {
 
   return (
     <div className="pa-wrap">
+      {bootstrap?.demo && (
+        <div style={{
+          background: '#FFF8E6', color: '#92400E', padding: '10px 16px',
+          font: '600 13px -apple-system, Arial, sans-serif', textAlign: 'center',
+          borderBottom: '2px solid #F0DDA4',
+        }}>
+          Sample preview — this is what your applicants see. Entries are not saved.
+        </div>
+      )}
       <header className="pa-topbar">
         <div className="pa-brand">ANSWERING LEGAL</div>
       </header>

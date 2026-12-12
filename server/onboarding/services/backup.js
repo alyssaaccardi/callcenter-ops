@@ -98,12 +98,25 @@ async function runOnce() {
       `).run(message.slice(0, 500), logId);
     } catch (_) {}
     console.error('[backup] failed:', message);
-    void notifications.notifySuperAdmins({
-      subject: 'Onboarding: nightly backup failed',
-      body: `The nightly backup of onboarding.db to iDrive e2 failed.\n\nError: ${message}\n\nLog id: ${logId}`,
-      slack: `:rotating_light: Onboarding nightly backup failed: ${message}`,
-      gmail: gmailModule,
-    });
+    // Only email super admins after N consecutive failures, so transient S3
+    // outages don't flood the inbox. Env var ONBOARDING_BACKUP_SUPPRESS_EMAILS=1
+    // silences them entirely (useful while IAM is being fixed).
+    if (process.env.ONBOARDING_BACKUP_SUPPRESS_EMAILS !== '1') {
+      const recentFailures = db.prepare(`
+        SELECT COUNT(*) AS n FROM backups_log
+        WHERE status = 'failed' AND started_at >= datetime('now', '-72 hours')
+      `).get().n;
+      // First failure of a ≥72h healthy streak: alert.
+      // After that: only alert every 10 failures, so we're not spamming.
+      if (recentFailures === 1 || recentFailures % 10 === 0) {
+        void notifications.notifySuperAdmins({
+          subject: 'Onboarding: nightly backup failed',
+          body: `The nightly backup of onboarding.db to iDrive e2 failed.\n\nError: ${message}\n\nLog id: ${logId}\n\nConsecutive 72h failures: ${recentFailures}`,
+          slack: `:rotating_light: Onboarding nightly backup failed (${recentFailures} in last 72h): ${message}`,
+          gmail: gmailModule,
+        });
+      }
+    }
     return { ok: false, error: message };
   }
 }
@@ -111,6 +124,10 @@ async function runOnce() {
 function start({ gmail } = {}) {
   gmailModule = gmail || null;
   if (timer) return;
+  if (process.env.ONBOARDING_BACKUP_DISABLED === '1') {
+    console.log('[backup] scheduler DISABLED via ONBOARDING_BACKUP_DISABLED=1');
+    return;
+  }
   // Kick off ~2 minutes after process start so we don't collide with startup work
   setTimeout(() => { void runOnce(); }, 2 * 60 * 1000).unref?.();
   timer = setInterval(() => { void runOnce(); }, INTERVAL_MS);

@@ -10,6 +10,7 @@ import OnboardingForms from './OnboardingForms';
 import OnboardingPreflight from './OnboardingPreflight';
 import OnboardingRoleGrants from './OnboardingRoleGrants';
 import TrackSettingsPanel from './TrackSettingsPanel';
+import PipelineStagesPanel from './PipelineStagesPanel';
 
 const TRACK_LABELS = { all: 'All tracks', US: 'US', TeamB: 'TeamB' };
 const SEND_MODES = ['auto', 'confirm', 'off'];
@@ -255,6 +256,13 @@ export default function OnboardingTemplates() {
         </button>
         <button
           type="button"
+          className={view === 'pipeline' ? 'is-active' : ''}
+          onClick={() => setView('pipeline')}
+        >
+          <SlidersHorizontal size={13} /> Pipeline
+        </button>
+        <button
+          type="button"
           className={view === 'tracks' ? 'is-active' : ''}
           onClick={() => setView('tracks')}
         >
@@ -271,6 +279,7 @@ export default function OnboardingTemplates() {
 
       {view === 'forms' && <OnboardingForms />}
       {view === 'preflight' && <OnboardingPreflight />}
+      {view === 'pipeline' && <PipelineStagesPanel />}
       {view === 'tracks' && <TrackSettingsPanel />}
       {view === 'users' && <OnboardingRoleGrants />}
 

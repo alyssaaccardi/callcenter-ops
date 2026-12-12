@@ -1,14 +1,15 @@
 import { useCallback, useEffect, useMemo, useState } from 'react';
 import {
-  X, Calendar, Video, Mail, AlertTriangle, CheckCircle2, ArrowLeft,
-  Plus, Trash2, Loader2, GraduationCap, ClipboardCheck,
+  X, Mail, AlertTriangle, CheckCircle2, ArrowLeft, Loader2,
+  Headset, ClipboardCheck, Users, Plus, Calendar,
 } from 'lucide-react';
 import api from '../api';
 
 // mode = 'day1' | 'day2' | 'qc'
-// Each mode drives:
-//   - what schedule inputs the user enters
-//   - which preview + commit endpoints get called
+// day1/day2 support two sub-flows:
+//   - 'pick'   → enroll the candidate in an existing session
+//   - 'create' → create a new session + enroll the candidate
+// qc mode stays single-flow (5 shift rows).
 
 const TIME_OPTIONS = (() => {
   const out = [];
@@ -21,9 +22,9 @@ const TIME_OPTIONS = (() => {
 })();
 
 const TITLE_MAP = {
-  day1: { title: 'Schedule Training Day 1', nextStage: 'Training Day 1', icon: GraduationCap },
-  day2: { title: 'Schedule Training Day 2', nextStage: 'Training Day 2', icon: GraduationCap },
-  qc:   { title: 'Record 5 QC shifts',      nextStage: 'Passed Training', icon: ClipboardCheck },
+  day1: { title: 'Schedule Training Day 1', nextStage: 'Training Day 1', icon: Headset,         day: 1 },
+  day2: { title: 'Schedule Training Day 2', nextStage: 'Training Day 2', icon: Headset,         day: 2 },
+  qc:   { title: 'Record 5 QC shifts',      nextStage: 'Passed Training', icon: ClipboardCheck, day: null },
 };
 
 const PREVIEW_ENDPOINT = {
@@ -45,26 +46,67 @@ function todayIsoDate() {
 
 function emptyShift() { return { date: '', start_time: '09:00', end_time: '13:00' }; }
 
+function formatSessionLabel(s) {
+  const d = new Date(`${String(s.start_at).replace(' ', 'T')}Z`);
+  const dateLabel = new Intl.DateTimeFormat('en-US', {
+    weekday: 'short', month: 'short', day: 'numeric',
+    timeZone: 'America/New_York',
+  }).format(d);
+  const timeLabel = new Intl.DateTimeFormat('en-US', {
+    hour: 'numeric', minute: '2-digit', timeZone: 'America/New_York',
+  }).format(d);
+  const trainer = s.trainer_name ? ` · ${s.trainer_name}` : '';
+  const cap = s.capacity ? ` · ${s.enrolled_count}/${s.capacity}` : ` · ${s.enrolled_count} enrolled`;
+  return `${dateLabel}, ${timeLabel} ET${trainer}${cap}`;
+}
+
 export default function TrainingTransitionModal({ candidate, mode, onClose, onComplete }) {
   const config = TITLE_MAP[mode];
-  const Icon = config?.icon || GraduationCap;
+  const Icon = config?.icon || Headset;
+  const isDay = mode === 'day1' || mode === 'day2';
 
-  // Day 1 / Day 2 schedule inputs
-  const [date, setDate]         = useState('');
-  const [time, setTime]         = useState('09:00');
-  const [duration, setDuration] = useState(180);
+  const [subMode, setSubMode] = useState('pick'); // 'pick' | 'create'
+  const [sessions, setSessions] = useState([]);
+  const [sessionsLoading, setSessionsLoading] = useState(false);
+  const [sessionId, setSessionId] = useState('');
 
-  // QC shifts (5 rows)
+  // Create-new inputs
+  const [date, setDate]           = useState('');
+  const [time, setTime]           = useState('09:00');
+  const [duration, setDuration]   = useState(240);
+  const [trainerName, setTrainer] = useState('');
+  const [trainerEmail, setTrainerEmail] = useState('');
+  const [capacity, setCapacity]   = useState(10);
+
+  // QC shifts
   const [shifts, setShifts] = useState(() => Array.from({ length: 5 }, () => emptyShift()));
 
-  // Email preview/edit
-  const [subject, setSubject] = useState('');
-  const [body, setBody]       = useState('');
+  // Preview result (html + subject)
+  const [previewSubject, setPreviewSubject] = useState('');
+  const [previewHtml,    setPreviewHtml]    = useState('');
+  const [resolvedSession, setResolvedSession] = useState(null);
 
-  const [phase, setPhase] = useState('form'); // form | preview | sending | done | error
+  const [phase, setPhase] = useState('form'); // form | preview | sending
   const [error, setError] = useState('');
-
   const minDate = todayIsoDate();
+
+  const loadSessions = useCallback(async () => {
+    if (!isDay) return;
+    setSessionsLoading(true);
+    try {
+      const { data } = await api.get('/api/onboarding/training/sessions', {
+        params: { track: candidate.track || 'US', day: config.day },
+      });
+      setSessions(data.sessions || []);
+      if ((data.sessions || []).length === 0) setSubMode('create');
+    } catch (requestError) {
+      setError(requestError.response?.data?.error || 'Could not load sessions.');
+    } finally {
+      setSessionsLoading(false);
+    }
+  }, [candidate.track, config.day, isDay]);
+
+  useEffect(() => { void loadSessions(); }, [loadSessions]);
 
   function updateShift(i, patch) {
     setShifts(prev => prev.map((s, idx) => (idx === i ? { ...s, ...patch } : s)));
@@ -78,11 +120,23 @@ export default function TrainingTransitionModal({ candidate, mode, onClose, onCo
         if (!s.date || !s.start_time || !s.end_time) return `Shift ${i + 1} is incomplete.`;
         if (s.end_time <= s.start_time) return `Shift ${i + 1}: end must be after start.`;
       }
+    } else if (subMode === 'pick') {
+      if (!sessionId) return 'Pick a session.';
     } else {
       if (!date) return 'Pick a date.';
       if (!time) return 'Pick a time.';
     }
     return '';
+  }
+
+  function buildPayload() {
+    if (mode === 'qc') return { shifts };
+    if (subMode === 'pick') return { sessionId: Number(sessionId) };
+    return {
+      date, time, durationMinutes: Number(duration),
+      trainerName, trainerEmail,
+      capacity: capacity ? Number(capacity) : null,
+    };
   }
 
   const loadPreview = useCallback(async () => {
@@ -91,30 +145,22 @@ export default function TrainingTransitionModal({ candidate, mode, onClose, onCo
     setError('');
     setPhase('preview');
     try {
-      const payload = mode === 'qc'
-        ? { shifts }
-        : { date, time, durationMinutes: Number(duration) };
-      const { data } = await api.post(PREVIEW_ENDPOINT[mode](candidate.id), payload);
-      setSubject(data.subject || '');
-      setBody(data.body || '');
+      const { data } = await api.post(PREVIEW_ENDPOINT[mode](candidate.id), buildPayload());
+      setPreviewSubject(data.subject || '');
+      setPreviewHtml(data.html || `<pre style="font-family:system-ui;padding:16px;">${(data.body || data.text || '').replace(/</g, '&lt;')}</pre>`);
+      setResolvedSession(data.session || null);
     } catch (requestError) {
       setError(requestError.response?.data?.error || 'Could not render preview.');
       setPhase('form');
     }
-  }, [mode, candidate.id, shifts, date, time, duration]);
+  // eslint-disable-next-line react-hooks/exhaustive-deps
+  }, [mode, candidate.id, sessionId, date, time, duration, trainerName, trainerEmail, capacity, shifts, subMode]);
 
   async function onConfirm() {
-    if (!subject.trim() || !body.trim()) {
-      setError('Email subject and body are required.');
-      return;
-    }
     setError('');
     setPhase('sending');
     try {
-      const payload = mode === 'qc'
-        ? { shifts, subject, body }
-        : { date, time, durationMinutes: Number(duration), subject, body };
-      const { data } = await api.post(COMMIT_ENDPOINT[mode](candidate.id), payload);
+      const { data } = await api.post(COMMIT_ENDPOINT[mode](candidate.id), buildPayload());
       onComplete?.({ ...data, stage: config.nextStage });
     } catch (requestError) {
       setError(requestError.response?.data?.error || 'Could not save.');
@@ -141,7 +187,59 @@ export default function TrainingTransitionModal({ candidate, mode, onClose, onCo
 
         {phase === 'form' && (
           <div className="ttm-body">
-            {mode !== 'qc' ? (
+            {isDay && (
+              <div className="ttm-submode">
+                <button
+                  type="button"
+                  className={subMode === 'pick' ? 'is-active' : ''}
+                  onClick={() => setSubMode('pick')}
+                  disabled={sessions.length === 0}
+                >
+                  <Users size={13} /> Pick existing session
+                </button>
+                <button
+                  type="button"
+                  className={subMode === 'create' ? 'is-active' : ''}
+                  onClick={() => setSubMode('create')}
+                >
+                  <Plus size={13} /> Create new session
+                </button>
+              </div>
+            )}
+
+            {isDay && subMode === 'pick' && (
+              <>
+                {sessionsLoading && <div className="ttm-loading"><Loader2 size={16} className="spin" /> Loading sessions…</div>}
+                {!sessionsLoading && sessions.length === 0 && (
+                  <p className="ttm-hint">No upcoming Day {config.day} sessions. Switch to "Create new session" to add one.</p>
+                )}
+                {!sessionsLoading && sessions.length > 0 && (
+                  <div className="ttm-session-list">
+                    {sessions.map(s => {
+                      const atCap = s.capacity && Number(s.enrolled_count) >= Number(s.capacity);
+                      return (
+                        <label key={s.id} className={`ttm-session-row ${sessionId === String(s.id) ? 'is-selected' : ''} ${atCap ? 'is-full' : ''}`}>
+                          <input
+                            type="radio"
+                            name="session"
+                            value={s.id}
+                            checked={sessionId === String(s.id)}
+                            onChange={e => setSessionId(e.target.value)}
+                            disabled={atCap}
+                          />
+                          <div className="ttm-session-main">
+                            <div className="ttm-session-title"><Calendar size={12} /> {formatSessionLabel(s)}</div>
+                            {atCap && <div className="ttm-session-full">At capacity</div>}
+                          </div>
+                        </label>
+                      );
+                    })}
+                  </div>
+                )}
+              </>
+            )}
+
+            {isDay && subMode === 'create' && (
               <>
                 <div className="onboarding-form-row">
                   <label>Date
@@ -156,14 +254,27 @@ export default function TrainingTransitionModal({ candidate, mode, onClose, onCo
                     <input type="number" min={30} step={15} value={duration} onChange={e => setDuration(e.target.value)} />
                   </label>
                 </div>
+                <div className="onboarding-form-row">
+                  <label>Trainer
+                    <input value={trainerName} onChange={e => setTrainer(e.target.value)} placeholder="e.g. Pat Trainer" />
+                  </label>
+                  <label>Trainer email
+                    <input type="email" value={trainerEmail} onChange={e => setTrainerEmail(e.target.value)} placeholder="trainer@answeringlegal.com" />
+                  </label>
+                  <label>Capacity
+                    <input type="number" min={1} value={capacity} onChange={e => setCapacity(e.target.value)} />
+                  </label>
+                </div>
                 <p className="ttm-hint">
-                  A unique Google Meet link will be created for this training session and sent to {candidate.email || 'the candidate'}.
+                  A new calendar event with a unique Google Meet link will be created. {candidate.name} will be enrolled and added as an attendee.
                 </p>
               </>
-            ) : (
+            )}
+
+            {mode === 'qc' && (
               <>
                 <p className="ttm-hint">
-                  Enter the five QC shifts. Each shift becomes a calendar event and the candidate will be invited.
+                  Enter the five QC shifts. Each shift becomes a calendar event (no Meet link — QC connects through the helpline).
                 </p>
                 <div className="ttm-shifts">
                   <div className="ttm-shifts-head">
@@ -172,12 +283,7 @@ export default function TrainingTransitionModal({ candidate, mode, onClose, onCo
                   {shifts.map((s, i) => (
                     <div key={i} className="ttm-shift-row">
                       <span className="ttm-shift-num">{i + 1}</span>
-                      <input
-                        type="date"
-                        min={minDate}
-                        value={s.date}
-                        onChange={e => updateShift(i, { date: e.target.value })}
-                      />
+                      <input type="date" min={minDate} value={s.date} onChange={e => updateShift(i, { date: e.target.value })} />
                       <select value={s.start_time} onChange={e => updateShift(i, { start_time: e.target.value })}>
                         {TIME_OPTIONS.map(t => <option key={t} value={t}>{t}</option>)}
                       </select>
@@ -203,19 +309,28 @@ export default function TrainingTransitionModal({ candidate, mode, onClose, onCo
 
         {phase === 'preview' && (
           <div className="ttm-body">
-            {!subject && !body && (
+            {!previewHtml && !previewSubject && (
               <div className="ttm-loading"><Loader2 size={18} className="spin" /> Rendering preview…</div>
             )}
-            {(subject || body) && (
+            {(previewHtml || previewSubject) && (
               <>
-                <label>Subject
-                  <input value={subject} onChange={e => setSubject(e.target.value)} />
-                </label>
-                <label>Body
-                  <textarea rows={18} value={body} onChange={e => setBody(e.target.value)} />
-                </label>
+                <div className="ttm-preview-meta">
+                  <div><strong>Subject:</strong> {previewSubject}</div>
+                  <div><strong>To:</strong> {candidate.email || '(no email on file)'}</div>
+                  {resolvedSession && (
+                    <div><strong>Session:</strong> {formatSessionLabel(resolvedSession)}</div>
+                  )}
+                </div>
+                <div className="ttm-preview-frame">
+                  <iframe
+                    title="Email preview"
+                    srcDoc={previewHtml}
+                    sandbox=""
+                    style={{ width: '100%', height: 520, border: 0, background: '#F4F5F7', borderRadius: 8 }}
+                  />
+                </div>
                 <p className="ttm-hint">
-                  Edits here are sent as-is. Merge fields have already been filled in.
+                  This is exactly what {candidate.name} will receive. To change the copy, edit the template in Settings.
                 </p>
               </>
             )}
@@ -226,7 +341,7 @@ export default function TrainingTransitionModal({ candidate, mode, onClose, onCo
               <button type="button" className="onboarding-cancel" onClick={() => setPhase('form')}>
                 <ArrowLeft size={13} /> Back
               </button>
-              <button type="button" className="onboarding-add" onClick={onConfirm} disabled={!subject || !body}>
+              <button type="button" className="onboarding-add" onClick={onConfirm} disabled={!previewSubject}>
                 <CheckCircle2 size={13} /> Confirm + move to {config.nextStage}
               </button>
             </footer>

@@ -266,6 +266,29 @@ ensureColumn('candidates', 'qc_shifts_json', 'TEXT');
 ensureColumn('candidates', 'training_day1_event_id', 'TEXT');
 ensureColumn('candidates', 'training_day2_event_id', 'TEXT');
 ensureColumn('candidates', 'qc_shift_event_ids_json', 'TEXT');
+// Group-session association: which session the candidate is enrolled in
+// for each training day. Null when they've been scheduled individually.
+ensureColumn('candidates', 'training_day1_session_id', 'INTEGER');
+ensureColumn('candidates', 'training_day2_session_id', 'INTEGER');
+
+// Training session shape upgrade (Day 1 / Day 2 split, trainer, per-trainee
+// attendance). Existing rows get defaults.
+ensureColumn('training_sessions', 'track', "TEXT NOT NULL DEFAULT 'US'");
+ensureColumn('training_sessions', 'day',   "INTEGER NOT NULL DEFAULT 1");
+ensureColumn('training_sessions', 'status', "TEXT NOT NULL DEFAULT 'scheduled'");
+ensureColumn('training_sessions', 'trainer_name',  'TEXT');
+ensureColumn('training_sessions', 'trainer_email', 'TEXT');
+ensureColumn('training_sessions', 'notes', 'TEXT');
+ensureColumn('training_sessions', 'updated_at', "TEXT NOT NULL DEFAULT (datetime('now'))");
+ensureColumn('candidate_training', 'status',           "TEXT NOT NULL DEFAULT 'enrolled'");
+ensureColumn('candidate_training', 'attendance',       "TEXT");   // 'present'|'absent'|'late'
+ensureColumn('candidate_training', 'trainee_notes',    'TEXT');
+ensureColumn('candidate_training', 'outcome_at',       'TEXT');
+ensureColumn('candidate_training', 'moved_from_session_id', 'INTEGER');
+
+db.exec('CREATE INDEX IF NOT EXISTS idx_training_sessions_day_date ON training_sessions(day, start_at)');
+db.exec('CREATE INDEX IF NOT EXISTS idx_training_sessions_track_day ON training_sessions(track, day, start_at)');
+db.exec('CREATE INDEX IF NOT EXISTS idx_candidate_training_session ON candidate_training(training_session_id)');
 
 // One-time stage rename: the old 'Training Scheduled' / 'Training Completed'
 // stages collapse into 'Training Day 1' so the restructured flow has a clean
@@ -295,6 +318,62 @@ db.exec('CREATE INDEX IF NOT EXISTS idx_activity_log_user_action ON activity_log
 db.exec('CREATE INDEX IF NOT EXISTS idx_email_threads_needs_reply ON email_threads(needs_reply, last_message_at)');
 db.exec('CREATE INDEX IF NOT EXISTS idx_interviews_outcome ON interviews(outcome, outcome_at)');
 db.exec('CREATE INDEX IF NOT EXISTS idx_call_attempts_cand_time ON call_attempts(candidate_id, created_at)');
+
+// Config-driven pipeline. Stage keys are stable; labels and behavior are
+// editable. Candidates reference keys (candidates.stage holds the key, but
+// displayed as label via pipeline_stages).
+db.exec(`
+CREATE TABLE IF NOT EXISTS pipeline_stages (
+  id INTEGER PRIMARY KEY AUTOINCREMENT,
+  key TEXT NOT NULL,
+  label TEXT NOT NULL,
+  sort_order INTEGER NOT NULL DEFAULT 0,
+  track TEXT NOT NULL DEFAULT 'all',
+  color TEXT NOT NULL DEFAULT '#6b7280',
+  is_terminal INTEGER NOT NULL DEFAULT 0,
+  entry_modal TEXT NOT NULL DEFAULT 'none',
+  entry_template_key TEXT,
+  send_mode TEXT NOT NULL DEFAULT 'off',
+  active INTEGER NOT NULL DEFAULT 1,
+  updated_by TEXT,
+  updated_at TEXT NOT NULL DEFAULT (datetime('now'))
+);
+CREATE UNIQUE INDEX IF NOT EXISTS idx_pipeline_stages_key_track ON pipeline_stages(key, track);
+CREATE INDEX IF NOT EXISTS idx_pipeline_stages_order ON pipeline_stages(sort_order);
+`);
+
+// Seed the canonical pipeline once. Existing rows are preserved.
+(() => {
+  const existing = db.prepare('SELECT COUNT(*) AS n FROM pipeline_stages').get();
+  if (existing.n > 0) return;
+  const defaults = [
+    { key: 'New',                label: 'New',                order: 10,  color: '#6b7280', entry_modal: 'none',          entry_template_key: null,                send_mode: 'off' },
+    { key: 'Call for Interview', label: 'Call for Interview', order: 20,  color: '#2563eb', entry_modal: 'none',          entry_template_key: null,                send_mode: 'off' },
+    { key: 'Interview Set',      label: 'Interview Set',      order: 30,  color: '#7c3aed', entry_modal: 'interview',     entry_template_key: 'interview_invite',  send_mode: 'confirm' },
+    { key: 'Interview Passed',   label: 'Interview Passed',   order: 40,  color: '#059669', entry_modal: 'outcome',       entry_template_key: null,                send_mode: 'off' },
+    { key: 'Training Day 1',     label: 'Training Day 1',     order: 50,  color: '#0891b2', entry_modal: 'training_day',  entry_template_key: 'training_day1',     send_mode: 'confirm' },
+    { key: 'Training Day 2',     label: 'Training Day 2',     order: 60,  color: '#0e7490', entry_modal: 'training_day',  entry_template_key: 'training_day2',     send_mode: 'confirm' },
+    { key: 'Passed Training',    label: 'Passed Training',    order: 70,  color: '#16a34a', entry_modal: 'qc_shifts',     entry_template_key: 'passed_training',   send_mode: 'confirm' },
+    { key: 'Hired',              label: 'Hired',              order: 80,  color: '#15803d', entry_modal: 'none',          entry_template_key: 'hired_welcome',     send_mode: 'off', is_terminal: 1 },
+    { key: 'No-Show',            label: 'No-Show',            order: 90,  color: '#d97706', entry_modal: 'none',          entry_template_key: 'no_show_followup',  send_mode: 'confirm', is_terminal: 1 },
+    { key: 'Unresponsive',       label: 'Unresponsive',       order: 100, color: '#ca8a04', entry_modal: 'none',          entry_template_key: null,                send_mode: 'off',    is_terminal: 1 },
+    { key: 'Withdrawn',          label: 'Withdrawn',          order: 110, color: '#6b7280', entry_modal: 'none',          entry_template_key: null,                send_mode: 'off',    is_terminal: 1 },
+    { key: 'Rejected',           label: 'Rejected',           order: 120, color: '#dc2626', entry_modal: 'rejection',     entry_template_key: 'reject_resume',     send_mode: 'confirm', is_terminal: 1 },
+  ];
+  const insert = db.prepare(`
+    INSERT INTO pipeline_stages
+      (key, label, sort_order, track, color, is_terminal, entry_modal,
+       entry_template_key, send_mode, updated_by)
+    VALUES (?, ?, ?, 'all', ?, ?, ?, ?, ?, 'system_seed')
+  `);
+  const seed = db.transaction((rows) => {
+    for (const r of rows) {
+      insert.run(r.key, r.label, r.order, r.color, r.is_terminal ? 1 : 0,
+                 r.entry_modal, r.entry_template_key, r.send_mode);
+    }
+  });
+  seed(defaults);
+})();
 
 // Default stuck thresholds (per-stage, days). Admin can override via settings.
 db.prepare(`INSERT OR IGNORE INTO settings (key, value) VALUES ('stuck_thresholds_json', ?)`).run(JSON.stringify({
