@@ -74,7 +74,11 @@ function getAlerts({ trackId } = {}) {
   const lastBackup = backup.recent(1)[0];
   if (lastBackup && lastBackup.status === 'failed') {
     alerts.push({ kind: 'err', key: 'backup_failed', title: 'Nightly backup failed',
-      detail: lastBackup.error || 'Check iDrive e2 credentials.' });
+      detail: lastBackup.error || 'Local snapshot did not complete.' });
+  } else if (lastBackup && lastBackup.status === 'ok' && lastBackup.error) {
+    // Local succeeded, off-site (S3) failed. Informational, not red.
+    alerts.push({ kind: 'warn', key: 'backup_offsite_failed', title: 'Off-site backup disabled',
+      detail: lastBackup.error });
   }
 
   try {
