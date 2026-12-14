@@ -236,6 +236,7 @@ function parseTemplateMarkdown(text) {
 
   let currentSection = null;
   let currentScenario = null;
+  let fallbackTitle = ''; // first non-empty line seen before any ## section, used if no # H1 found
   const buffer = {}; // section → string lines accumulating
   const pushLine = (section, line) => {
     buffer[section] = buffer[section] || [];
@@ -249,6 +250,13 @@ function parseTemplateMarkdown(text) {
     // # Title — take the first H1 as title; subsequent H1s roll into current section
     const h1 = /^#\s+(.+)$/.exec(trimmed);
     if (h1 && !result.title) { result.title = h1[1].trim(); continue; }
+
+    // Track first non-empty line before any ## section as a fallback title.
+    // Ignore list items and heading markers so the fallback is a real title line.
+    if (!result.title && !fallbackTitle && !currentSection && trimmed
+        && !/^#/.test(trimmed) && !/^\s*(?:[-*+•]|\d+[.)])\s+/.test(line)) {
+      fallbackTitle = trimmed.replace(/^\*+|\*+$/g, '').replace(/^_+|_+$/g, '').trim();
+    }
 
     // ## Section
     const h2 = /^##\s+(.+)$/.exec(trimmed);
@@ -317,8 +325,11 @@ function parseTemplateMarkdown(text) {
     }
   }
 
+  // Fall back to the first non-empty line if no explicit # Title was found.
+  if (!result.title && fallbackTitle) result.title = fallbackTitle;
+
   // Validation
-  if (!result.title) return { error: 'No title found. The first line should be "# Your title" or a line starting with #.' };
+  if (!result.title) return { error: 'No title found. Start the doc with a title line (e.g. "# My outbound test" or just "My outbound test" on the first line).' };
   if (!result.objective && !result.call_notes && !result.steps.length) {
     return { error: 'Document has a title but no content. Add at least an "## Objective" or "## Steps" section.' };
   }
