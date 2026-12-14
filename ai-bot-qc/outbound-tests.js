@@ -189,6 +189,166 @@ function saveType(req, res, id) {
   res.json({ type: typeOut(typeById(id)) });
 }
 router.post('/types', requireAdmin, (req, res) => saveType(req, res, null));
+
+// Parse a markdown-style doc into our template shape. Recognizes:
+//   # Title                         → title
+//   ## Objective                    → objective (prose)
+//   ## Call notes / Script          → call_notes (prose)
+//   ## Steps                        → steps[] (bullet or numbered list)
+//   ## Variants / Variations        → variants[]
+//   ## Scenarios                    → default_scenarios { variant: desc }
+//     ### Easy caller               → scenario key
+//     paragraph under it            → scenario value
+//   ## Questions                    → questions[{ text, type }]
+//     - Did the bot answer? (yesno) → explicit type in parens
+//     - Describe the handoff        → defaults to 'text'
+//   ## Improvement prompt           → improvement_prompt
+// Headers are matched case-insensitive with common aliases.
+function parseTemplateMarkdown(text) {
+  const lines = String(text || '').split(/\r?\n/);
+  const result = {
+    title: '', objective: '', call_notes: '', steps: [], variants: [],
+    questions: [], default_scenarios: {}, improvement_prompt: '',
+  };
+  if (!lines.length) return { error: 'Empty document' };
+
+  // Normalizers for section headers
+  const SECTION_ALIASES = {
+    objective:          'objective',
+    purpose:            'objective',
+    goal:               'objective',
+    'call notes':       'call_notes',
+    script:             'call_notes',
+    notes:              'call_notes',
+    steps:              'steps',
+    procedure:          'steps',
+    instructions:       'steps',
+    variants:           'variants',
+    variations:         'variants',
+    scenarios:          'default_scenarios',
+    cases:              'default_scenarios',
+    questions:          'questions',
+    checklist:          'questions',
+    'improvement prompt': 'improvement_prompt',
+    'improvement notes':  'improvement_prompt',
+    improvement:          'improvement_prompt',
+  };
+
+  let currentSection = null;
+  let currentScenario = null;
+  const buffer = {}; // section → string lines accumulating
+  const pushLine = (section, line) => {
+    buffer[section] = buffer[section] || [];
+    buffer[section].push(line);
+  };
+
+  for (const rawLine of lines) {
+    const line = rawLine.trimEnd();
+    const trimmed = line.trim();
+
+    // # Title — take the first H1 as title; subsequent H1s roll into current section
+    const h1 = /^#\s+(.+)$/.exec(trimmed);
+    if (h1 && !result.title) { result.title = h1[1].trim(); continue; }
+
+    // ## Section
+    const h2 = /^##\s+(.+)$/.exec(trimmed);
+    if (h2) {
+      const key = h2[1].trim().toLowerCase().replace(/[:\-–]+$/, '').trim();
+      currentSection = SECTION_ALIASES[key] || null;
+      currentScenario = null;
+      continue;
+    }
+
+    // ### Scenario name (only meaningful under the Scenarios section)
+    const h3 = /^###\s+(.+)$/.exec(trimmed);
+    if (h3 && currentSection === 'default_scenarios') {
+      currentScenario = h3[1].trim();
+      result.default_scenarios[currentScenario] = result.default_scenarios[currentScenario] || '';
+      continue;
+    }
+
+    if (!currentSection) continue;
+
+    // List item: `- item`, `* item`, `1. item`
+    const listMatch = /^\s*(?:[-*+•]|\d+[.)])\s+(.+)$/.exec(line);
+    if (listMatch) {
+      const item = listMatch[1].trim();
+      if (!item) continue;
+      if (currentSection === 'steps') result.steps.push(item);
+      else if (currentSection === 'variants') result.variants.push(item);
+      else if (currentSection === 'questions') {
+        // Detect trailing (type). yesno | text (default text when unspecified).
+        const typeMatch = /\(([a-z/_-]+)\)\s*$/i.exec(item);
+        let type = 'text';
+        let text = item;
+        if (typeMatch) {
+          const raw = typeMatch[1].toLowerCase().replace(/[^a-z]/g, '');
+          if (['yes', 'no', 'yn', 'yesno'].includes(raw)) type = 'yesno';
+          else if (raw === 'text') type = 'text';
+          text = item.slice(0, typeMatch.index).trim();
+        }
+        if (text) result.questions.push({ text, type });
+      } else {
+        pushLine(currentSection, `- ${item}`);
+      }
+      continue;
+    }
+
+    // Prose line under a scenario heading
+    if (currentSection === 'default_scenarios' && currentScenario) {
+      if (trimmed) {
+        result.default_scenarios[currentScenario] = (
+          (result.default_scenarios[currentScenario] || '') + (result.default_scenarios[currentScenario] ? ' ' : '') + trimmed
+        ).trim();
+      }
+      continue;
+    }
+
+    // Prose line under any section — accumulate for prose fields
+    if (['objective', 'call_notes', 'improvement_prompt'].includes(currentSection)) {
+      pushLine(currentSection, line);
+    }
+  }
+
+  // Collapse the prose buffers
+  for (const key of ['objective', 'call_notes', 'improvement_prompt']) {
+    if (buffer[key]) {
+      result[key] = buffer[key].join('\n').replace(/\n{3,}/g, '\n\n').trim();
+    }
+  }
+
+  // Validation
+  if (!result.title) return { error: 'No title found. The first line should be "# Your title" or a line starting with #.' };
+  if (!result.objective && !result.call_notes && !result.steps.length) {
+    return { error: 'Document has a title but no content. Add at least an "## Objective" or "## Steps" section.' };
+  }
+
+  return { value: result };
+}
+
+// Preview-only: parse but don't persist. Returns what would be saved so the
+// admin can verify before confirming.
+router.post('/types/import-preview', requireAdmin, (req, res) => {
+  const { error, value } = parseTemplateMarkdown(req.body?.text);
+  if (error) return res.status(400).json({ error });
+  res.json({ parsed: value });
+});
+
+router.post('/types/import', requireAdmin, (req, res) => {
+  const parsed = parseTemplateMarkdown(req.body?.text);
+  if (parsed.error) return res.status(400).json({ error: parsed.error });
+  // Reject if a template with the same title already exists.
+  const existing = db.prepare('SELECT id FROM bot_outbound_test_types WHERE active = 1 AND title = ?').get(parsed.value.title);
+  if (existing) {
+    return res.status(409).json({
+      error: `A template titled "${parsed.value.title}" already exists. Rename the heading in your doc or edit the existing template.`,
+      existing_id: existing.id,
+    });
+  }
+  // Route through saveType to re-use cleanType validation.
+  req.body = parsed.value;
+  saveType(req, res, null);
+});
 router.put('/types/:id', requireAdmin, (req, res) => {
   if (!typeById(req.params.id)) return res.status(404).json({ error: 'Test type not found' });
   saveType(req, res, Number(req.params.id));

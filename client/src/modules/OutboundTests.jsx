@@ -366,6 +366,7 @@ function TypeManager({ types, onChange }) {
   const [editingId, setEditingId] = useState(null);
   const [form, setForm] = useState(null);
   const [error, setError] = useState('');
+  const [importOpen, setImportOpen] = useState(false);
   const set = key => e => setForm(cur => ({ ...cur, [key]: e.target.value }));
 
   const save = async () => {
@@ -420,7 +421,176 @@ function TypeManager({ types, onChange }) {
           <button className="obt-btn" onClick={() => remove(t)} aria-label={`Remove ${t.title}`}><Trash2 size={13} /></button>
         </div>
       ))}
-      <button className="obt-btn is-primary" onClick={() => { setEditingId('new'); setForm(blankType); }}><Plus size={14} /> New template</button>
+      <div className="obt-toolbar">
+        <button className="obt-btn is-primary" onClick={() => { setEditingId('new'); setForm(blankType); }}><Plus size={14} /> New template</button>
+        <button className="obt-btn" onClick={() => setImportOpen(true)} title="Paste a markdown-style doc and auto-fill a new template">
+          <Plus size={14} /> Import from doc
+        </button>
+      </div>
+      {importOpen && (
+        <ImportTemplateModal
+          onClose={() => setImportOpen(false)}
+          onImported={() => { setImportOpen(false); onChange(); }}
+        />
+      )}
+    </div>
+  );
+}
+
+// Paste-a-doc importer. Admin writes (or pastes) markdown-style structured
+// text and we parse it into a template server-side. Preview first, then
+// Create.
+function ImportTemplateModal({ onClose, onImported }) {
+  const [text, setText] = useState('');
+  const [preview, setPreview] = useState(null);
+  const [previewing, setPreviewing] = useState(false);
+  const [saving, setSaving] = useState(false);
+  const [err, setErr] = useState('');
+
+  const SAMPLE = `# Easy caller — basic intake
+
+## Objective
+Confirm the bot handles a cooperative caller's intake smoothly and transfers to the paralegal.
+
+## Call notes
+Call in as a new client with a slip-and-fall. Be clear and cooperative. Spell your name slowly.
+
+## Steps
+- Dial the firm's intake number
+- Greet the bot, answer identifying questions
+- Request to be transferred when the bot offers
+
+## Variants
+- New client
+- Existing client
+
+## Scenarios
+### New client
+You slipped on ice at a grocery store three days ago.
+### Existing client
+You've been working with the firm for a month; follow up on a document.
+
+## Questions
+- Did the bot greet you professionally? (yesno)
+- Describe the handoff quality. (text)
+- Did it get your name right? (yesno)
+
+## Improvement prompt
+Focus on anything that felt robotic or caused the caller to repeat themselves.`;
+
+  async function doPreview() {
+    if (!text.trim()) { setErr('Paste something first.'); return; }
+    setErr(''); setPreviewing(true); setPreview(null);
+    try {
+      const { data } = await api.post('/api/ai-bot-qc/outbound-tests/types/import-preview', { text });
+      setPreview(data.parsed);
+    } catch (e) {
+      setErr(apiError(e, 'Could not parse the document'));
+    } finally {
+      setPreviewing(false);
+    }
+  }
+
+  async function doImport() {
+    if (!preview) { await doPreview(); return; }
+    setErr(''); setSaving(true);
+    try {
+      await api.post('/api/ai-bot-qc/outbound-tests/types/import', { text });
+      onImported();
+    } catch (e) {
+      setErr(apiError(e, 'Could not create the template'));
+    } finally {
+      setSaving(false);
+    }
+  }
+
+  return (
+    <div className="obt-modal-backdrop" onMouseDown={e => { if (e.target === e.currentTarget && !saving) onClose(); }}>
+      <div className="obt-modal obt-import-modal" role="dialog" aria-modal="true">
+        <header className="obt-modal-head">
+          <div>
+            <span className="obt-modal-eyebrow">Outbound test template</span>
+            <h2>Import from document</h2>
+          </div>
+          <button type="button" className="obt-modal-close" onClick={onClose} disabled={saving} aria-label="Close">×</button>
+        </header>
+
+        <div className="obt-modal-body">
+          <div className="obt-import-grid">
+            <section>
+              <label className="obt-import-label" htmlFor="obt-import-text">
+                Paste your doc here (markdown-style headings)
+              </label>
+              <textarea
+                id="obt-import-text"
+                value={text}
+                onChange={e => { setText(e.target.value); setPreview(null); }}
+                placeholder="# Title&#10;&#10;## Objective&#10;…"
+                rows={20}
+                spellCheck={false}
+              />
+              <div className="obt-import-tools">
+                <button type="button" className="obt-btn" onClick={() => setText(SAMPLE)}>Insert sample</button>
+                <button type="button" className="obt-btn" onClick={() => { setText(''); setPreview(null); }}>Clear</button>
+              </div>
+            </section>
+
+            <section className="obt-import-help">
+              <h3>Expected structure</h3>
+              <pre>{`# Title
+## Objective
+prose...
+## Call notes
+prose...
+## Steps
+- step one
+- step two
+## Variants
+- New client
+- Existing client
+## Scenarios
+### New client
+description
+### Existing client
+description
+## Questions
+- Question text (yesno)
+- Question text (text)
+## Improvement prompt
+prose...`}</pre>
+              <p className="obt-import-help-note">
+                Section aliases: "Script" works for Call notes, "Variations" for Variants, "Procedure" for Steps. Question types default to <code>text</code> when not stated; use <code>(yesno)</code> for yes/no.
+              </p>
+            </section>
+          </div>
+
+          {err && <p className="obt-error" style={{ marginTop: 12 }}>{err}</p>}
+
+          {preview && (
+            <div className="obt-import-preview">
+              <h3>Preview</h3>
+              <div className="obt-import-preview-grid">
+                <div><strong>Title</strong><div>{preview.title}</div></div>
+                <div><strong>Variants</strong><div>{preview.variants.join(' · ') || '(none)'}</div></div>
+                <div><strong>Steps</strong><div>{preview.steps.length} steps</div></div>
+                <div><strong>Questions</strong><div>{preview.questions.length} ({preview.questions.filter(q => q.type === 'yesno').length} yes/no, {preview.questions.filter(q => q.type === 'text').length} free-text)</div></div>
+                <div><strong>Scenarios</strong><div>{Object.keys(preview.default_scenarios).length} mapped</div></div>
+                <div><strong>Objective</strong><div className="obt-import-preview-prose">{preview.objective.slice(0, 160)}{preview.objective.length > 160 ? '…' : ''}</div></div>
+              </div>
+            </div>
+          )}
+        </div>
+
+        <footer className="obt-modal-foot">
+          <button type="button" className="obt-btn" onClick={onClose} disabled={saving}>Cancel</button>
+          <button type="button" className="obt-btn" onClick={doPreview} disabled={previewing || saving || !text.trim()}>
+            {previewing ? 'Parsing…' : 'Preview'}
+          </button>
+          <button type="button" className="obt-btn is-primary" onClick={doImport} disabled={saving || !text.trim()}>
+            {saving ? 'Creating…' : preview ? 'Create template' : 'Preview + create'}
+          </button>
+        </footer>
+      </div>
     </div>
   );
 }
