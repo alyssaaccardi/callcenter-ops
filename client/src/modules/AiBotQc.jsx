@@ -315,6 +315,9 @@ export default function AiBotQc() {
   const [exportTo, setExportTo] = useState('');
   const [exportingReviews, setExportingReviews] = useState(false);
   const [resolvingCriticalId, setResolvingCriticalId] = useState('');
+  // Replaces the old window.prompt — a proper modal with the critical note
+  // visible and a response textarea. { kind: 'single' | 'bulk', calls, note }
+  const [resolveModal, setResolveModal] = useState(null);
   const [totalCalls, setTotalCalls] = useState(0);
   const [dashboard, setDashboard] = useState(null);
   const [pendingTestId, setPendingTestId] = useState(null);
@@ -888,32 +891,32 @@ export default function AiBotQc() {
     }
   }
 
-  async function resolveSelectedCritical() {
-    const ids = calls.filter(call => call.critical && selectedCallIds.includes(call.id)).map(call => call.id);
-    if (!ids.length || resolvingCriticalId) return;
-    const resolutionNote = window.prompt(`What did you do to address these ${ids.length} critical flag(s)? The note is saved on each call.`);
-    if (!resolutionNote?.trim()) return;
-    setResolvingCriticalId('bulk');
-    setError('');
-    try {
-      await api.post('/api/ai-bot-qc/calls/resolve-critical-bulk', { call_ids: ids, resolution_note: resolutionNote.trim() });
-      setSelectedCallIds([]);
-      await refresh(false);
-    } catch (err) {
-      setError(err.response?.data?.error || 'Could not resolve the selected critical flags');
-    } finally {
-      setResolvingCriticalId('');
-    }
+  function resolveSelectedCritical() {
+    const flaggedCalls = calls.filter(call => call.critical && selectedCallIds.includes(call.id));
+    if (!flaggedCalls.length || resolvingCriticalId) return;
+    setResolveModal({ kind: 'bulk', calls: flaggedCalls });
   }
 
-  async function resolveCritical(call) {
+  function resolveCritical(call) {
     if (!showAdminControls || resolvingCriticalId) return;
-    const resolutionNote = window.prompt('What did you do to address this critical flag?');
-    if (!resolutionNote?.trim()) return;
-    setResolvingCriticalId(call.id);
+    setResolveModal({ kind: 'single', calls: [call] });
+  }
+
+  async function submitResolveModal(response) {
+    if (!resolveModal || !response?.trim()) return;
+    const { kind, calls: targetCalls } = resolveModal;
+    const ids = targetCalls.map(call => call.id);
+    const note = response.trim();
+    setResolvingCriticalId(kind === 'bulk' ? 'bulk' : ids[0]);
     setError('');
     try {
-      await api.post(`/api/ai-bot-qc/calls/${call.id}/resolve-critical`, { resolution_note: resolutionNote.trim() });
+      if (kind === 'bulk') {
+        await api.post('/api/ai-bot-qc/calls/resolve-critical-bulk', { call_ids: ids, resolution_note: note });
+        setSelectedCallIds([]);
+      } else {
+        await api.post(`/api/ai-bot-qc/calls/${ids[0]}/resolve-critical`, { resolution_note: note });
+      }
+      setResolveModal(null);
       await refresh(false);
     } catch (err) {
       setError(err.response?.data?.error || 'Could not resolve the critical flag');
@@ -1243,6 +1246,13 @@ export default function AiBotQc() {
         onReopen={reopenForwardingCheck}
         onRefresh={loadForwardingChecks}
       />}
+
+      <ResolveCriticalModal
+        state={resolveModal}
+        busy={Boolean(resolvingCriticalId)}
+        onCancel={() => setResolveModal(null)}
+        onSubmit={submitResolveModal}
+      />
 
     </section>
   );
@@ -1882,6 +1892,93 @@ function MyDay({ refreshKey, onOpenCall, onOpenTest }) {
 
 function Metric({ label, value, icon: Icon, critical }) {
   return <div className={`botqc-count${critical ? ' botqc-count--critical' : ''}`}><span className="botqc-count-icon"><Icon size={16} /></span><span className="botqc-count-copy"><strong>{typeof value === 'number' ? value.toLocaleString() : value}</strong><small>{label}</small></span></div>;
+}
+
+// Modal used when an admin closes out a critical flag. Shows the reviewer's
+// original note so the admin can see what was raised, then a textarea for the
+// resolution response. Supports both single-call and bulk resolve.
+function ResolveCriticalModal({ state, onCancel, onSubmit, busy }) {
+  const [response, setResponse] = useState('');
+  useEffect(() => { setResponse(''); }, [state?.calls?.[0]?.id, state?.kind]);
+  if (!state) return null;
+  const { kind, calls } = state;
+  const isBulk = kind === 'bulk';
+  const first = calls[0];
+  const canSubmit = response.trim().length > 0 && !busy;
+  return (
+    <div className="botqc-modal-backdrop" onMouseDown={e => { if (e.target === e.currentTarget && !busy) onCancel(); }}>
+      <div className="botqc-modal botqc-resolve-modal" role="dialog" aria-modal="true" aria-labelledby="resolve-title">
+        <header className="botqc-modal-head">
+          <div>
+            <span className="botqc-modal-eyebrow">Critical flag</span>
+            <h2 id="resolve-title">
+              {isBulk ? `Resolve ${calls.length} critical flags` : 'Resolve critical flag'}
+            </h2>
+          </div>
+          <button type="button" className="botqc-modal-close" onClick={onCancel} disabled={busy} aria-label="Cancel">×</button>
+        </header>
+
+        <div className="botqc-modal-body">
+          {!isBulk && first?.critical_note && (
+            <div className="botqc-resolve-quote">
+              <div className="botqc-resolve-quote-label">QA Agent raised:</div>
+              <blockquote>“{first.critical_note}”</blockquote>
+              {first.reviewer_name && (
+                <div className="botqc-resolve-quote-meta">
+                  — {first.reviewer_name}{first.critical_flagged_at ? ` · ${new Date(first.critical_flagged_at).toLocaleString('en-US', { timeZone: 'America/New_York', month: 'short', day: 'numeric', hour: 'numeric', minute: '2-digit' })} ET` : ''}
+                </div>
+              )}
+            </div>
+          )}
+
+          {isBulk && (
+            <div className="botqc-resolve-bulk-list">
+              <div className="botqc-resolve-quote-label">Resolving {calls.length} calls:</div>
+              <ul>
+                {calls.slice(0, 8).map(call => (
+                  <li key={call.id}>
+                    <strong>{accountLabel(call)}</strong>
+                    {call.critical_note ? <small> — “{call.critical_note.slice(0, 90)}{call.critical_note.length > 90 ? '…' : ''}”</small> : null}
+                  </li>
+                ))}
+                {calls.length > 8 && <li><em>…and {calls.length - 8} more</em></li>}
+              </ul>
+            </div>
+          )}
+
+          <label className="botqc-resolve-response-label" htmlFor="resolve-response">
+            Your response (what did you do to address this?)
+          </label>
+          <textarea
+            id="resolve-response"
+            className="botqc-resolve-response"
+            value={response}
+            onChange={e => setResponse(e.target.value)}
+            placeholder="e.g. Updated the bot's greeting for this account; retested and confirmed fixed."
+            rows={5}
+            maxLength={1000}
+            autoFocus
+            disabled={busy}
+          />
+          <div className="botqc-resolve-foot-hint">
+            Saved on {isBulk ? 'each call' : 'the call'} and shown in the review history. Clicking "Issue solved" moves {isBulk ? 'all of them' : 'it'} back to <strong>Reviewed</strong>.
+          </div>
+        </div>
+
+        <footer className="botqc-modal-foot">
+          <button type="button" className="botqc-modal-cancel" onClick={onCancel} disabled={busy}>Cancel</button>
+          <button
+            type="button"
+            className="botqc-modal-primary"
+            onClick={() => onSubmit(response)}
+            disabled={!canSubmit}
+          >
+            {busy ? 'Saving…' : 'Issue solved → Reviewed'}
+          </button>
+        </footer>
+      </div>
+    </div>
+  );
 }
 
 function ForwardingChecks({ checks, completed, calendar, loading, completing, reopening, notes, results, readOnly, onNoteChange, onResultChange, onComplete, onReopen, onRefresh }) {
