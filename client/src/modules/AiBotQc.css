@@ -478,3 +478,23 @@ button.botqc-count:hover { border-color: var(--border-strong); transform: transl
 .botqc-modal-primary { padding: 8px 16px; border: 0; background: #0F7A3D; color: #fff; border-radius: 6px; cursor: pointer; font: 700 12.5px Arial; display: inline-flex; align-items: center; gap: 6px; }
 .botqc-modal-primary:hover:not(:disabled) { background: #0C6A33; }
 .botqc-modal-primary:disabled { background: #AAB4BB; cursor: not-allowed; }
+
+/* Queue tag chip filter + Hide DID Not Recognized toggle */
+.botqc-queue-filter-row { display: flex; justify-content: space-between; align-items: center; gap: 16px; flex-wrap: wrap; padding: 10px 14px; background: #F7F9FB; border: 1px solid #EEF1F5; border-radius: 6px; margin: 10px 0; }
+.botqc-tag-chips { display: flex; flex-wrap: wrap; align-items: center; gap: 6px; }
+.botqc-tag-chips-label { font: 650 11.5px/1 Arial; color: #55606E; text-transform: uppercase; letter-spacing: 1.5px; margin-right: 4px; }
+.botqc-tag-chip { padding: 4px 10px; border: 1px solid #CDD5DF; background: #fff; color: #17181B; border-radius: 16px; cursor: pointer; font: 600 11.5px Arial; transition: background .1s, border-color .1s; }
+.botqc-tag-chip:hover { border-color: #19A5E2; }
+.botqc-tag-chip.is-active { background: #19A5E2; border-color: #19A5E2; color: #fff; }
+.botqc-tag-chip--clear { background: #FEF3F2; border-color: #F5BEBE; color: #B42318; }
+.botqc-tag-chip--clear:hover { background: #FEE4E2; }
+.botqc-did-toggle { display: inline-flex; align-items: center; gap: 6px; font: 600 12px Arial; color: #17181B; cursor: pointer; white-space: nowrap; }
+.botqc-did-toggle input { margin: 0; cursor: pointer; }
+.botqc-did-toggle small { font-weight: 400; color: #55606E; }
+
+/* Bulk update buttons in selected-calls bar */
+.botqc-bulk-button { padding: 6px 12px; border: 1px solid #0F7A3D; background: #0F7A3D; color: #fff; border-radius: 6px; cursor: pointer; font: 600 12px Arial; }
+.botqc-bulk-button:hover:not(:disabled) { background: #0C6A33; }
+.botqc-bulk-button:disabled { opacity: .5; cursor: not-allowed; }
+.botqc-bulk-button--undo { background: #fff; color: #17181B; border-color: #CDD5DF; }
+.botqc-bulk-button--undo:hover:not(:disabled) { background: #F4F5F7; }

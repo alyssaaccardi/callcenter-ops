@@ -309,6 +309,11 @@ export default function AiBotQc() {
   const [calls, setCalls] = useState([]);
   const [agents, setAgents] = useState([]);
   const [selectedCallIds, setSelectedCallIds] = useState([]);
+  // Tag chips OR-filter; empty = no filter. "Hide DID Not Recognized" uses
+  // the server's exclude_risk param against the did_not_found fault code.
+  const [queueTags, setQueueTags] = useState([]);
+  const [hideDidNotFound, setHideDidNotFound] = useState(true);
+  const [bulkUpdating, setBulkUpdating] = useState(false);
   const [assignmentTarget, setAssignmentTarget] = useState('');
   const [assigningCalls, setAssigningCalls] = useState(false);
   const [exportFrom, setExportFrom] = useState('');
@@ -585,6 +590,8 @@ export default function AiBotQc() {
     else if (nextStatus !== 'all') params.status = nextStatus;
     if (assignedViewRef.current === 'mine') params.assigned = 'me';
     if (nextQuery.trim()) params.q = nextQuery.trim();
+    if (queueTags.length) params.tags = queueTags.join(',');
+    if (hideDidNotFound) params.exclude_risk = 'did_not_found';
     if (nextSort) { params.sort_by = nextSort.key; params.sort_dir = nextSort.direction; }
     try {
       const result = await api.get('/api/ai-bot-qc/queue', { params });
@@ -891,6 +898,42 @@ export default function AiBotQc() {
     }
   }
 
+  async function bulkUpdateSelected(status, outcome) {
+    const ids = selectedCallIds;
+    if (!ids.length || bulkUpdating) return;
+    const verb = status === 'reviewed' ? 'mark as Reviewed' : status === 'unreviewed' ? 'move back to Unreviewed' : 'change outcome';
+    if (!window.confirm(`Bulk ${verb} for ${ids.length} call(s)?`)) return;
+    setBulkUpdating(true);
+    setError('');
+    try {
+      await api.post('/api/ai-bot-qc/calls/bulk-update', { call_ids: ids, status, outcome });
+      setSelectedCallIds([]);
+      await refresh(false);
+    } catch (err) {
+      setError(err.response?.data?.error || 'Could not update the selected calls');
+    } finally {
+      setBulkUpdating(false);
+    }
+  }
+
+  function toggleQueueTag(tag) {
+    setQueueTags(current => {
+      const next = current.includes(tag) ? current.filter(t => t !== tag) : [...current, tag];
+      setPage(0);
+      setTimeout(() => loadQueue(0, queueStatus, searchText), 0);
+      return next;
+    });
+  }
+
+  function toggleHideDidNotFound() {
+    setHideDidNotFound(prev => {
+      const next = !prev;
+      setPage(0);
+      setTimeout(() => loadQueue(0, queueStatus, searchText), 0);
+      return next;
+    });
+  }
+
   function resolveSelectedCritical() {
     const flaggedCalls = calls.filter(call => call.critical && selectedCallIds.includes(call.id));
     if (!flaggedCalls.length || resolvingCriticalId) return;
@@ -1089,6 +1132,32 @@ export default function AiBotQc() {
                   </SelectField>
                 </div>
               </div>
+              <div className="botqc-queue-filter-row">
+                <div className="botqc-tag-chips" role="group" aria-label="Filter by tag">
+                  <span className="botqc-tag-chips-label">Tags:</span>
+                  {CALL_SIGNAL_FLAGS.map(flag => (
+                    <button
+                      key={flag.value}
+                      type="button"
+                      className={`botqc-tag-chip${queueTags.includes(flag.value) ? ' is-active' : ''}`}
+                      onClick={() => toggleQueueTag(flag.value)}
+                      title={flag.label}
+                    >
+                      {flag.shortLabel}
+                    </button>
+                  ))}
+                  {queueTags.length > 0 && (
+                    <button type="button" className="botqc-tag-chip botqc-tag-chip--clear" onClick={() => { setQueueTags([]); setPage(0); setTimeout(() => loadQueue(0, queueStatus, searchText), 0); }}>
+                      Clear ({queueTags.length})
+                    </button>
+                  )}
+                </div>
+                <label className="botqc-did-toggle">
+                  <input type="checkbox" checked={hideDidNotFound} onChange={toggleHideDidNotFound} />
+                  <span>Hide "DID not recognized"</span>
+                  <small title="Calls where the dialed number isn't configured in the AIRI platform — usually disabled accounts.">(disabled-account calls)</small>
+                </label>
+              </div>
               <div className="botqc-risk-legend" aria-label="Badge colors"><span className="botqc-risk-badge botqc-risk-badge--high">Red</span> serious problem <span className="botqc-risk-badge botqc-risk-badge--medium">Amber</span> check this call <span className="botqc-risk-badge botqc-risk-badge--low">Grey</span> for information. Hover a badge to see what it means. Badges never mark a call Critical by themselves.</div>
               <div className="botqc-table-scroll">
                 <table className="botqc-queue-table">
@@ -1127,6 +1196,34 @@ export default function AiBotQc() {
                   <button className="botqc-assign-button" disabled={!selectedCallIds.length || !assignmentTarget || assigningCalls || reviewerPreview} onClick={assignSelectedCalls}>{assigningCalls ? 'Assigning…' : 'Assign selected'}</button>
                   {showAdminControls && calls.some(call => call.critical && selectedCallIds.includes(call.id)) && (
                     <button className="botqc-resolve-button" disabled={Boolean(resolvingCriticalId)} onClick={resolveSelectedCritical}>{resolvingCriticalId === 'bulk' ? 'Saving…' : `Mark ${calls.filter(call => call.critical && selectedCallIds.includes(call.id)).length} addressed → Reviewed`}</button>
+                  )}
+                  {showAdminControls && selectedCallIds.length > 0 && (
+                    <>
+                      <button
+                        className="botqc-bulk-button"
+                        disabled={bulkUpdating}
+                        onClick={() => bulkUpdateSelected('reviewed')}
+                        title="Mass-mark the selected calls as Reviewed"
+                      >
+                        {bulkUpdating ? 'Updating…' : `Mark ${selectedCallIds.length} as Reviewed`}
+                      </button>
+                      <button
+                        className="botqc-bulk-button"
+                        disabled={bulkUpdating}
+                        onClick={() => bulkUpdateSelected(null, 'needs_follow_up')}
+                        title="Mark the selected calls as Need Follow-Up"
+                      >
+                        Needs follow-up
+                      </button>
+                      <button
+                        className="botqc-bulk-button botqc-bulk-button--undo"
+                        disabled={bulkUpdating}
+                        onClick={() => bulkUpdateSelected('unreviewed')}
+                        title="Move the selected calls back to Unreviewed"
+                      >
+                        Reset to Unreviewed
+                      </button>
+                    </>
                   )}
                   <a className="botqc-criteria-link" href="/api/ai-bot-qc/review-criteria"><Download size={13} /> Review criteria</a>
                   {showAdminControls && (

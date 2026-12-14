@@ -848,6 +848,26 @@ router.get('/queue', (req, res) => {
   if (req.query.assigned === 'me') { where.push('r.assigned_to_email = ?'); params.push(String(actorFor(req).email).toLowerCase()); }
   if (req.query.customer) { where.push('c.customer = ?'); params.push(safeSegment(req.query.customer)); }
   if (req.query.reviewer_email) { where.push('r.reviewer_email = ?'); params.push(String(req.query.reviewer_email).slice(0, 180)); }
+  // Tag filter: `tags=bot_hangup,sales_spam` matches calls whose call_tags JSON
+  // array contains any of the provided tags (OR semantics).
+  if (req.query.tags) {
+    const wanted = String(req.query.tags).split(',').map(t => t.trim()).filter(Boolean).slice(0, 10);
+    if (wanted.length) {
+      const existsClauses = wanted.map(() => `EXISTS (SELECT 1 FROM json_each(r.call_tags) WHERE value = ?)`);
+      where.push(`(${existsClauses.join(' OR ')})`);
+      params.push(...wanted);
+    }
+  }
+  // Exclude calls whose risk_flags contain any of the specified codes.
+  // Used by the UI to hide `did_not_found` ("DID not recognized") by default.
+  if (req.query.exclude_risk) {
+    const codes = String(req.query.exclude_risk).split(',').map(t => t.trim()).filter(Boolean).slice(0, 10);
+    if (codes.length) {
+      const notExistsClauses = codes.map(() => `NOT EXISTS (SELECT 1 FROM json_each(c.risk_flags) WHERE json_extract(value, '$.code') = ?)`);
+      where.push(`(${notExistsClauses.join(' AND ')})`);
+      params.push(...codes);
+    }
+  }
   if (req.query.q) {
     const rawQuery = String(req.query.q).trim().slice(0, 120);
     const query = `%${rawQuery}%`;
@@ -1397,6 +1417,50 @@ router.post('/calls/:id/reopen', requireRole(...QC_ADMIN_ROLES), (req, res) => {
     .run(now, call.id);
   addEvent(call.id, actor, 'reopened');
   res.json({ ok: true });
+});
+
+// Bulk status / outcome update. Admins can move a set of calls to any
+// terminal state in one shot — useful for mass-marking "No interaction"
+// sales-spam blocks that landed in Unreviewed, or re-opening a batch.
+// Body: { call_ids: [], status?: 'unreviewed'|'reviewed', outcome?: 'ok'|'needs_follow_up' }
+router.post('/calls/bulk-update', requireRole(...QC_ADMIN_ROLES), (req, res) => {
+  const ids = [...new Set((Array.isArray(req.body?.call_ids) ? req.body.call_ids : []).filter(id => typeof id === 'string'))].slice(0, 500);
+  const nextStatus = ['unreviewed', 'reviewed'].includes(req.body?.status) ? req.body.status : null;
+  const nextOutcome = ['ok', 'needs_follow_up'].includes(req.body?.outcome) ? req.body.outcome : null;
+  const note = String(req.body?.note || '').trim().slice(0, 1000);
+  if (!ids.length) return res.status(400).json({ error: 'Select at least one call.' });
+  if (!nextStatus && !nextOutcome) return res.status(400).json({ error: 'Choose a status or outcome to apply.' });
+  const actor = actorFor(req);
+  const now = new Date().toISOString();
+  let updated = 0;
+  db.transaction(() => {
+    for (const id of ids) {
+      const row = db.prepare('SELECT status, outcome FROM bot_reviews WHERE call_id = ?').get(id);
+      if (!row) continue;
+      const setParts = [];
+      const setParams = [];
+      if (nextStatus && nextStatus !== row.status) {
+        setParts.push('status = ?'); setParams.push(nextStatus);
+        if (nextStatus === 'reviewed') {
+          setParts.push('reviewed_at = COALESCE(reviewed_at, ?)');
+          setParams.push(now);
+          setParts.push('reviewer_email = COALESCE(reviewer_email, ?)', 'reviewer_name = COALESCE(reviewer_name, ?)');
+          setParams.push(String(actor.email || '').toLowerCase(), actor.name || null);
+        } else {
+          setParts.push('reviewed_at = NULL', 'claim_expires_at = NULL');
+        }
+      }
+      if (nextOutcome && nextOutcome !== row.outcome) {
+        setParts.push('outcome = ?'); setParams.push(nextOutcome);
+      }
+      if (!setParts.length) continue;
+      setParts.push('updated_at = ?'); setParams.push(now);
+      db.prepare(`UPDATE bot_reviews SET ${setParts.join(', ')} WHERE call_id = ?`).run(...setParams, id);
+      addEvent(id, actor, 'bulk_status_updated', { status: nextStatus, outcome: nextOutcome, note: note || undefined });
+      updated += 1;
+    }
+  })();
+  res.json({ ok: true, updated, skipped: ids.length - updated });
 });
 
 router.post('/calls/resolve-critical-bulk', requireRole(...QC_ADMIN_ROLES), (req, res) => {
