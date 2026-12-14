@@ -1105,7 +1105,7 @@ export default function AiBotQc() {
                         <td className="botqc-caller-id">{call.caller_phone ? formatCallerId(call.caller_phone) : <span className="botqc-dash">Not detected</span>}</td>
                         <td className="botqc-account-cell">{accountLabel(call)}{(call.is_internal_test || call.call_tags?.length > 0 || call.caller_happiness) && <div className="botqc-row-tags">{call.is_internal_test && <span className="botqc-internal-test-badge" title={call.internal_test_label || undefined}>Internal test call</span>}{call.caller_happiness && <span title={HAPPINESS_RATINGS.find(rating => rating.value === call.caller_happiness)?.label}>{HAPPINESS_RATINGS.find(rating => rating.value === call.caller_happiness)?.face} Caller sentiment</span>}{call.call_tags?.map(tag => <span key={tag}>{CALL_SIGNAL_FLAGS.find(flag => flag.value === tag)?.shortLabel || tag}</span>)}</div>}</td>
                         <td><span className={`botqc-status botqc-status--${statusClass(call)}`}>{relativeStatus(call)}</span>{showAdminControls && !reviewerPreview && call.critical && <button type="button" className="botqc-resolve-button botqc-resolve-row" disabled={Boolean(resolvingCriticalId)} onClick={event => { event.stopPropagation(); resolveCritical(call); }}>{resolvingCriticalId === call.id ? 'Saving…' : 'Mark addressed'}</button>}</td>
-                        <td>{call.assigned_to_name || call.reviewer_name || <span className="botqc-dash">—</span>}{call.assigned_to_name && <small>Assigned{call.reviewer_name ? ` · Reviewing: ${call.reviewer_name}` : ''}</small>}{call.status === 'in_review' && call.claim_expires_at && <small>Claim expires {new Date(call.claim_expires_at).toLocaleTimeString([], { hour: 'numeric', minute: '2-digit' })}</small>}</td>
+                        <td>{call.assigned_to_name || call.reviewer_name || <span className="botqc-dash">—</span>}{call.assigned_to_name && <small>Assigned{call.reviewer_name ? ` · Reviewing: ${call.reviewer_name}` : ''}</small>}{call.status === 'in_review' && call.claim_expires_at && <small>Claim expires {new Date(call.claim_expires_at).toLocaleTimeString([], { hour: 'numeric', minute: '2-digit', timeZone: 'America/New_York' })}</small>}{call.status === 'reviewed' && call.reviewed_at && <small title={new Date(call.reviewed_at).toLocaleString('en-US', { timeZone: 'America/New_York' })}>Reviewed {new Date(call.reviewed_at).toLocaleString('en-US', { timeZone: 'America/New_York', month: 'short', day: 'numeric', hour: 'numeric', minute: '2-digit' })} ET</small>}</td>
                         <td className="botqc-duration">{durationLabel(call.duration_seconds)}</td>
                         <td><input type="checkbox" aria-label={`Select ${accountLabel(call)} call`} disabled={reviewerPreview || !isSelectable(call)} checked={selectedCallIds.includes(call.id)} onClick={event => event.stopPropagation()} onChange={event => setSelectedCallIds(current => event.target.checked ? [...current, call.id] : current.filter(id => id !== call.id))} /></td>
                       </tr>
@@ -1362,7 +1362,7 @@ function ReviewPanel({ data, bucket, isAdmin, canDownloadRecordings, bulletinPos
           <span className={`botqc-save-state${saving ? ' is-saving' : ''}`}><span className="botqc-save-dot" />{saving ? 'Saving…' : formatSaved(savedAt || call.last_saved_at)}</span>
           {call.status !== 'reviewed' && <button className="botqc-follow-up-button" disabled={!editable || saving || (!call.critical && !call.call_tags?.some(tag => ['bot_hangup', 'intent_misunderstood', 'handoff_needed', 'incorrect_information'].includes(tag)) && !String(call.feedback || '').trim()) || call.outcome === 'needs_follow_up'} onClick={onMarkFollowUp}>{call.outcome === 'needs_follow_up' ? 'Needs Follow Up selected' : 'Mark Needs Follow Up'}</button>}
           {call.status !== 'reviewed' ? <button className="botqc-complete-button" disabled={saving || !readyToComplete} onClick={onComplete}>Complete review</button> : (
-            <span className="botqc-reviewed-by">Reviewed by {call.reviewer_name || 'Unknown'}{call.reviewed_at ? ` · ${new Date(call.reviewed_at).toLocaleString()}` : ''}</span>
+            <span className="botqc-reviewed-by">Reviewed by {call.reviewer_name || 'Unknown'}{call.reviewed_at ? ` · ${new Date(call.reviewed_at).toLocaleString('en-US', { timeZone: 'America/New_York' })} ET` : ''}</span>
           )}
           {isAdmin && call.status === 'reviewed' && <button className="botqc-reopen-button" onClick={() => onReopen(call.id)}>Reopen review</button>}
         </div>
@@ -1373,7 +1373,7 @@ function ReviewPanel({ data, bucket, isAdmin, canDownloadRecordings, bulletinPos
           </div>
         )}
         {call.status === 'in_review' && call.reviewer_email !== viewerEmail && !isAdmin && <div className="botqc-data-warning">This call is claimed by {call.reviewer_name}. You can view it, but cannot edit until the claim expires.</div>}
-        {call.reviewer_name && call.status !== 'reviewed' && <div className="botqc-last-reviewer"><UserRound size={14} /> Last handled by {call.reviewer_name}{call.last_saved_at ? ` · ${new Date(call.last_saved_at).toLocaleString()}` : ''}</div>}
+        {call.reviewer_name && call.status !== 'reviewed' && <div className="botqc-last-reviewer"><UserRound size={14} /> Last handled by {call.reviewer_name}{call.last_saved_at ? ` · ${new Date(call.last_saved_at).toLocaleString('en-US', { timeZone: 'America/New_York' })} ET` : ''}</div>}
       </div>
 
       <div className="botqc-call-history">
@@ -1554,7 +1554,16 @@ function TeamOverview({ dashboard, period, reviewerEmail, isAdmin, forwardingChe
         <Metric label="Need follow-up" value={counts.needs_follow_up || 0} icon={AlertTriangle} />
         <Metric label="Critical flags" value={counts.critical || 0} icon={ShieldAlert} critical />
         <Metric label="Calls reviewed today" value={activity?.calls_reviewed_today || 0} icon={CheckCheck} />
-        <Metric label="Last call checked" value={activity?.last_call_checked_at ? new Date(activity.last_call_checked_at).toLocaleString() : 'No reviews yet'} icon={Clock3} />
+        <Metric
+          label={activity?.last_call_checked_by ? `Last reviewed by ${activity.last_call_checked_by}` : 'Last call checked'}
+          value={activity?.last_call_checked_at
+            ? new Date(activity.last_call_checked_at).toLocaleString('en-US', {
+                timeZone: 'America/New_York',
+                month: 'short', day: 'numeric', hour: 'numeric', minute: '2-digit',
+              }) + ' ET'
+            : 'No reviews yet'}
+          icon={Clock3}
+        />
       </div>
       {isAdmin && <section className="botqc-data-panel">
         <div className="botqc-panel-title"><div><ShieldAlert size={16} /><h3>Critical Flags</h3></div><span>{criticalFlags.length} open</span></div>
@@ -1641,19 +1650,27 @@ function TeamOverview({ dashboard, period, reviewerEmail, isAdmin, forwardingChe
           <div className="botqc-panel-title"><div><BarChart3 size={16} /><h3>QA Agent leaderboard</h3></div><span>{period === 'all' ? 'All time' : `Last ${period.slice(0, -1)} days`}</span></div>
           <div className="botqc-table-scroll">
             <table className="botqc-data-table">
-              <thead><tr><th>#</th><th>QA Agent</th><th>Reviews</th><th>Avg. caller happiness</th><th>Follow-up</th><th>Critical</th></tr></thead>
+              <thead><tr><th>#</th><th>QA Agent</th><th>Reviews</th><th>Today</th><th>Avg. caller happiness</th><th>Follow-up</th><th>Critical</th></tr></thead>
               <tbody>
                 {leaderboard.map((reviewer, index) => (
                   <tr key={reviewer.reviewer_email}>
                     <td className="botqc-rank">{index + 1}</td>
-                    <td><button className="botqc-text-button" onClick={() => onReviewerClick(reviewer.reviewer_email)}>{reviewer.reviewer_name}</button><small>{reviewer.last_reviewed_at ? `Last review ${new Date(reviewer.last_reviewed_at).toLocaleDateString()}` : ''}</small></td>
+                    <td>
+                      <button className="botqc-text-button" onClick={() => onReviewerClick(reviewer.reviewer_email)}>{reviewer.reviewer_name}</button>
+                      <small>{reviewer.last_reviewed_at ? `Last review ${new Date(reviewer.last_reviewed_at).toLocaleString('en-US', { timeZone: 'America/New_York', month: 'short', day: 'numeric', hour: 'numeric', minute: '2-digit' })} ET` : ''}</small>
+                    </td>
                     <td><strong>{reviewer.completed || 0}</strong></td>
+                    <td>
+                      {reviewer.completed_today > 0
+                        ? <strong style={{ color: 'var(--ok-700, #0F7A3D)' }}>{reviewer.completed_today}</strong>
+                        : <span style={{ color: 'var(--text-muted)' }}>0</span>}
+                    </td>
                     <td>{reviewer.avg_caller_happiness == null ? '—' : `${reviewer.avg_caller_happiness.toFixed(1)}/5`}<small>{reviewer.rated_calls || 0} rated</small></td>
                     <td>{reviewer.issues_found || 0}</td>
                     <td>{reviewer.critical_found || 0}</td>
                   </tr>
                 ))}
-                {!leaderboard.length && <tr><td colSpan="6" className="botqc-table-empty">No completed reviews yet.</td></tr>}
+                {!leaderboard.length && <tr><td colSpan="7" className="botqc-table-empty">No completed reviews yet.</td></tr>}
               </tbody>
             </table>
           </div>

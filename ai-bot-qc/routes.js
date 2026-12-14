@@ -851,11 +851,32 @@ router.get('/queue', (req, res) => {
   if (req.query.q) {
     const rawQuery = String(req.query.q).trim().slice(0, 120);
     const query = `%${rawQuery}%`;
+    // The customer column is stored as a slug ("mjpa_law") but the UI renders
+    // the display name ("MJPA Law") via accountLabel(). Match both forms by
+    // normalizing underscores↔spaces on both sides of the LIKE.
+    const queryWithUnderscores = `%${rawQuery.replace(/\s+/g, '_').toLowerCase()}%`;
+    const queryWithSpaces      = `%${rawQuery.replace(/_+/g, ' ')}%`;
     const callerDigits = rawQuery.replace(/\D/g, '');
     const normalizedCallerDigits = callerDigits.length === 11 && callerDigits.startsWith('1') ? callerDigits.slice(1) : callerDigits;
     const callerFilter = normalizedCallerDigits.length >= 3 ? ' OR c.caller_phone LIKE ?' : '';
-    where.push(`(c.customer LIKE ? OR c.call_date LIKE ? OR c.room_name LIKE ?${callerFilter} OR r.reviewer_name LIKE ? OR r.reviewer_email LIKE ?)`);
-    params.push(query, query, query, ...(callerFilter ? [`%${normalizedCallerDigits}%`] : []), query, query);
+    where.push(`(
+      LOWER(c.customer) LIKE ?
+      OR REPLACE(LOWER(c.customer), '_', ' ') LIKE ?
+      OR c.call_date LIKE ?
+      OR c.room_name LIKE ?
+      ${callerFilter}
+      OR r.reviewer_name LIKE ?
+      OR r.reviewer_email LIKE ?
+    )`);
+    params.push(
+      queryWithUnderscores,
+      queryWithSpaces.toLowerCase(),
+      query,
+      query,
+      ...(callerFilter ? [`%${normalizedCallerDigits}%`] : []),
+      query,
+      query,
+    );
   }
   const whereSql = where.length ? `WHERE ${where.join(' AND ')}` : '';
   const total = db.prepare(`SELECT COUNT(*) AS total FROM bot_calls c JOIN bot_reviews r ON r.call_id = c.id ${whereSql}`).get(...params).total;
@@ -1529,6 +1550,7 @@ router.get('/dashboard', requireRole(...QC_ADMIN_ROLES), (req, res) => {
   const reviewers = db.prepare(`SELECT reviewer_email, reviewer_name,
       COUNT(*) AS assigned_calls,
       SUM(r.status = 'reviewed') AS completed,
+      SUM(r.status = 'reviewed' AND substr(r.reviewed_at, 1, 10) = date('now')) AS completed_today,
       SUM(r.status = 'reviewed' AND (r.outcome = 'needs_follow_up' OR r.critical = 1 OR EXISTS (
         SELECT 1 FROM json_each(r.call_tags) WHERE value IN ('bot_hangup','intent_misunderstood','handoff_needed','incorrect_information')
       ))) AS issues_found,
@@ -1539,6 +1561,7 @@ router.get('/dashboard', requireRole(...QC_ADMIN_ROLES), (req, res) => {
     FROM bot_reviews r JOIN bot_calls c ON c.id = r.call_id
     ${filters.length ? `WHERE r.reviewer_email IS NOT NULL AND ${filters.join(' AND ')}` : 'WHERE r.reviewer_email IS NOT NULL'}
     GROUP BY r.reviewer_email ORDER BY completed DESC, r.reviewer_name COLLATE NOCASE`).all(...filterParams);
+
   const tagCounts = db.prepare(`SELECT tags.value AS tag, COUNT(*) AS count
     FROM bot_reviews r JOIN bot_calls c ON c.id = r.call_id, json_each(r.call_tags) AS tags
     ${scopedWhere}
@@ -1576,6 +1599,11 @@ router.get('/dashboard', requireRole(...QC_ADMIN_ROLES), (req, res) => {
       MAX(CASE WHEN r.status = 'reviewed' THEN r.reviewed_at END) AS last_call_checked_at
     FROM bot_reviews r JOIN bot_calls c ON c.id = r.call_id WHERE ${base.sql}`)
     .get(today.start, today.end, ...base.params);
+  // Who did the most recent review — surfaces "Last Call Reviewed at X by Y".
+  const lastReviewerRow = db.prepare(`SELECT r.reviewer_name, r.reviewer_email, r.reviewed_at
+    FROM bot_reviews r JOIN bot_calls c ON c.id = r.call_id
+    WHERE r.status = 'reviewed' AND ${base.sql}
+    ORDER BY r.reviewed_at DESC LIMIT 1`).get(...base.params);
   const criticalFlags = db.prepare(`SELECT c.*, r.status, r.outcome, r.caller_happiness, r.feedback, r.call_tags, r.critical, r.critical_note,
       r.reviewer_email, r.reviewer_name, r.assigned_to_email, r.assigned_to_name, r.assigned_by_email, r.assigned_by_name, r.assigned_at,
       r.claimed_at, r.claim_expires_at, r.last_saved_at, r.reviewed_at, r.updated_at,
@@ -1593,7 +1621,12 @@ router.get('/dashboard', requireRole(...QC_ADMIN_ROLES), (req, res) => {
     feedback_notes_count: feedbackNotesCount,
     bot_health: botHealth,
     reviewer_options: reviewerOptions,
-    activity: { calls_reviewed_today: activity.calls_reviewed_today || 0, last_call_checked_at: activity.last_call_checked_at || null },
+    activity: {
+      calls_reviewed_today: activity.calls_reviewed_today || 0,
+      last_call_checked_at: activity.last_call_checked_at || null,
+      last_call_checked_by: lastReviewerRow?.reviewer_name || null,
+      last_call_checked_by_email: lastReviewerRow?.reviewer_email || null,
+    },
     critical_flags: criticalFlags,
     period,
     reviewer_email: reviewerEmail || 'all',
