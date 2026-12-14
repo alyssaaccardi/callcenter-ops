@@ -916,7 +916,7 @@ router.get('/queue', (req, res) => {
   const orderSql = sortColumn
     ? `ORDER BY ${sortColumn} ${sortDirection}, c.started_at_ns DESC, c.id DESC`
     : `ORDER BY c.started_at_ns DESC, c.id DESC`;
-  const rows = db.prepare(`SELECT c.*, r.status, r.outcome, r.caller_happiness, r.feedback, r.call_tags, r.critical, r.critical_note,
+  const rows = db.prepare(`SELECT c.*, r.status, r.outcome, r.caller_happiness, r.feedback, r.call_tags, r.critical, r.critical_note, r.critical_flagged_at,
       r.reviewer_email, r.reviewer_name, r.assigned_to_email, r.assigned_to_name, r.assigned_by_email, r.assigned_by_name, r.assigned_at,
       r.claimed_at, r.claim_expires_at, r.last_saved_at,
       r.reviewed_at, r.updated_at, ${IS_INTERNAL_TEST_SQL} AS is_internal_test,
@@ -1441,13 +1441,14 @@ router.post('/calls/bulk-update', requireRole(...QC_ADMIN_ROLES), (req, res) => 
       const setParams = [];
       if (nextStatus && nextStatus !== row.status) {
         setParts.push('status = ?'); setParams.push(nextStatus);
+        setParts.push('claim_expires_at = NULL');
         if (nextStatus === 'reviewed') {
           setParts.push('reviewed_at = COALESCE(reviewed_at, ?)');
           setParams.push(now);
           setParts.push('reviewer_email = COALESCE(reviewer_email, ?)', 'reviewer_name = COALESCE(reviewer_name, ?)');
           setParams.push(String(actor.email || '').toLowerCase(), actor.name || null);
         } else {
-          setParts.push('reviewed_at = NULL', 'claim_expires_at = NULL');
+          setParts.push('reviewed_at = NULL');
         }
       }
       if (nextOutcome && nextOutcome !== row.outcome) {

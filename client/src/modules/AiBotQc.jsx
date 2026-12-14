@@ -314,6 +314,14 @@ export default function AiBotQc() {
   const [queueTags, setQueueTags] = useState([]);
   const [hideDidNotFound, setHideDidNotFound] = useState(true);
   const [bulkUpdating, setBulkUpdating] = useState(false);
+  // loadQueue reads these via closure. When a filter toggle fires setState
+  // followed by a scheduled loadQueue call, the queued closure still points
+  // at the previous render's state — so the first click would send stale
+  // params. Refs keep the in-flight loadQueue reading the current values.
+  const queueTagsRef = useRef([]);
+  const hideDidNotFoundRef = useRef(true);
+  useEffect(() => { queueTagsRef.current = queueTags; }, [queueTags]);
+  useEffect(() => { hideDidNotFoundRef.current = hideDidNotFound; }, [hideDidNotFound]);
   const [assignmentTarget, setAssignmentTarget] = useState('');
   const [assigningCalls, setAssigningCalls] = useState(false);
   const [exportFrom, setExportFrom] = useState('');
@@ -590,8 +598,8 @@ export default function AiBotQc() {
     else if (nextStatus !== 'all') params.status = nextStatus;
     if (assignedViewRef.current === 'mine') params.assigned = 'me';
     if (nextQuery.trim()) params.q = nextQuery.trim();
-    if (queueTags.length) params.tags = queueTags.join(',');
-    if (hideDidNotFound) params.exclude_risk = 'did_not_found';
+    if (queueTagsRef.current.length) params.tags = queueTagsRef.current.join(',');
+    if (hideDidNotFoundRef.current) params.exclude_risk = 'did_not_found';
     if (nextSort) { params.sort_by = nextSort.key; params.sort_dir = nextSort.direction; }
     try {
       const result = await api.get('/api/ai-bot-qc/queue', { params });
@@ -917,21 +925,19 @@ export default function AiBotQc() {
   }
 
   function toggleQueueTag(tag) {
-    setQueueTags(current => {
-      const next = current.includes(tag) ? current.filter(t => t !== tag) : [...current, tag];
-      setPage(0);
-      setTimeout(() => loadQueue(0, queueStatus, searchText), 0);
-      return next;
-    });
+    const next = queueTags.includes(tag) ? queueTags.filter(t => t !== tag) : [...queueTags, tag];
+    queueTagsRef.current = next;
+    setQueueTags(next);
+    setPage(0);
+    loadQueue(0, queueStatus, searchText);
   }
 
   function toggleHideDidNotFound() {
-    setHideDidNotFound(prev => {
-      const next = !prev;
-      setPage(0);
-      setTimeout(() => loadQueue(0, queueStatus, searchText), 0);
-      return next;
-    });
+    const next = !hideDidNotFound;
+    hideDidNotFoundRef.current = next;
+    setHideDidNotFound(next);
+    setPage(0);
+    loadQueue(0, queueStatus, searchText);
   }
 
   function resolveSelectedCritical() {
@@ -1147,7 +1153,7 @@ export default function AiBotQc() {
                     </button>
                   ))}
                   {queueTags.length > 0 && (
-                    <button type="button" className="botqc-tag-chip botqc-tag-chip--clear" onClick={() => { setQueueTags([]); setPage(0); setTimeout(() => loadQueue(0, queueStatus, searchText), 0); }}>
+                    <button type="button" className="botqc-tag-chip botqc-tag-chip--clear" onClick={() => { queueTagsRef.current = []; setQueueTags([]); setPage(0); loadQueue(0, queueStatus, searchText); }}>
                       Clear ({queueTags.length})
                     </button>
                   )}
