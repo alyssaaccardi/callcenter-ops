@@ -11,7 +11,7 @@ const LIFECYCLE_COLORS = {
 };
 
 const STAGES = [
-  'New', 'Call for Interview', 'Interview Set', 'Interview Passed',
+  'New', 'Call for Interview', 'Interview Set', 'Interview Passed', 'Potential Hire',
   'Training Scheduled', 'Training Completed', 'Hired',
   'No-Show', 'Unresponsive', 'Withdrawn', 'Rejected',
 ];

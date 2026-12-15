@@ -11,6 +11,7 @@ const STAGE_COLORS = {
   'Call for Interview': 'var(--royal-050)',
   'Interview Set':      'var(--royal-050)',
   'Interview Passed':   'var(--ok-050, #e6f7ea)',
+  'Potential Hire':     'var(--warn-050, #fff7e6)',
   'Training Day 1':     'var(--ok-050, #e6f7ea)',
   'Training Day 2':     'var(--ok-050, #e6f7ea)',
   'Passed Training':    'var(--ok-050, #e6f7ea)',

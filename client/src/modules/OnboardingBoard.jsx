@@ -55,6 +55,7 @@ const STAGE_COLORS_FALLBACK = {
   'Call for Interview': '#2563eb',
   'Interview Set':      '#7c3aed',
   'Interview Passed':   '#059669',
+  'Potential Hire':     '#f59e0b',
   'Training Day 1':     '#0891b2',
   'Training Day 2':     '#0e7490',
   'Passed Training':    '#16a34a',
@@ -293,7 +294,7 @@ export default function OnboardingBoard() {
 
   function triggerForStageChange(fromStage, toStage) {
     if (toStage === 'Rejected') {
-      const postInterviewStages = ['Interview Set', 'Interview Passed', 'Training Day 1', 'Training Day 2', 'Passed Training'];
+      const postInterviewStages = ['Interview Set', 'Interview Passed', 'Potential Hire', 'Training Day 1', 'Training Day 2', 'Passed Training'];
       return postInterviewStages.includes(fromStage) ? 'stage_rejected_post_interview' : 'stage_rejected_pre_interview';
     }
     if (toStage === 'No-Show')  return 'stage_no_show';
@@ -372,7 +373,7 @@ export default function OnboardingBoard() {
       if (data?.code === 'needs_training_day1_modal') { setTrainingTransitionTarget({ candidate, mode: 'day1' }); return; }
       if (data?.code === 'needs_training_day2_modal') { setTrainingTransitionTarget({ candidate, mode: 'day2' }); return; }
       if (data?.code === 'needs_qc_shifts_modal')     { setTrainingTransitionTarget({ candidate, mode: 'qc'   }); return; }
-      if (data?.code === 'needs_interview_passed')    { setError('Training Day 1 can only follow Interview Passed. Record the outcome first.'); return; }
+      if (data?.code === 'needs_interview_passed')    { setError('Training Day 1 can only follow Interview Passed or Potential Hire. Record the outcome first.'); return; }
       if (data?.code === 'needs_training_day1')       { setError('Training Day 2 can only follow Training Day 1.'); return; }
       if (data?.code === 'needs_training_day2')       { setError('Passed Training can only follow Training Day 2.'); return; }
       if (data?.code === 'needs_passed_training')     { setError('Hired can only follow Passed Training.'); return; }

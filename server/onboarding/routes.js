@@ -21,7 +21,7 @@ const router = express.Router();
 // Stage keys come from the pipeline_stages table. This fallback array is only
 // used for sanity checks before the DB has booted (shouldn't happen in prod).
 const STAGE_FALLBACK = [
-  'New', 'Call for Interview', 'Interview Set', 'Interview Passed',
+  'New', 'Call for Interview', 'Interview Set', 'Interview Passed', 'Potential Hire',
   'Training Day 1', 'Training Day 2', 'Passed Training',
   'Hired', 'No-Show', 'Unresponsive', 'Withdrawn', 'Rejected',
 ];
@@ -1476,9 +1476,9 @@ router.patch('/candidates/:id/stage', (req, res) => {
       code: predRule.failCode,
     });
   }
-  if (stage === 'Training Day 1' && candidate.stage !== 'Training Day 1' && candidate.stage !== 'Interview Passed') {
+  if (stage === 'Training Day 1' && !['Training Day 1', 'Interview Passed', 'Potential Hire'].includes(candidate.stage)) {
     return res.status(409).json({
-      error: 'A candidate must pass their interview before Training Day 1 can be scheduled.',
+      error: 'A candidate must pass their interview (or be in Potential Hire) before Training Day 1 can be scheduled.',
       code: 'needs_interview_passed',
     });
   }
@@ -1785,9 +1785,10 @@ async function commitTrainingDay(req, res, day) {
   const candidate = fetchCandidate(candidateId);
   if (!candidate) return res.status(404).json({ error: 'Candidate not found' });
 
-  const requiredStage = day === 1 ? 'Interview Passed' : 'Training Day 1';
-  if (candidate.stage !== requiredStage) {
-    return res.status(409).json({ error: `Candidate must be in ${requiredStage} to schedule Training Day ${day}.` });
+  const allowedPrecursors = day === 1 ? ['Interview Passed', 'Potential Hire'] : ['Training Day 1'];
+  if (!allowedPrecursors.includes(candidate.stage)) {
+    const label = allowedPrecursors.length === 1 ? allowedPrecursors[0] : allowedPrecursors.slice(0, -1).join(', ') + ' or ' + allowedPrecursors.slice(-1);
+    return res.status(409).json({ error: `Candidate must be in ${label} to schedule Training Day ${day}.` });
   }
 
   const resolved = resolveDayScheduleInput(req, day);

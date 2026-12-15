@@ -351,6 +351,7 @@ CREATE INDEX IF NOT EXISTS idx_pipeline_stages_order ON pipeline_stages(sort_ord
     { key: 'Call for Interview', label: 'Call for Interview', order: 20,  color: '#2563eb', entry_modal: 'none',          entry_template_key: null,                send_mode: 'off' },
     { key: 'Interview Set',      label: 'Interview Set',      order: 30,  color: '#7c3aed', entry_modal: 'interview',     entry_template_key: 'interview_invite',  send_mode: 'confirm' },
     { key: 'Interview Passed',   label: 'Interview Passed',   order: 40,  color: '#059669', entry_modal: 'outcome',       entry_template_key: null,                send_mode: 'off' },
+    { key: 'Potential Hire',     label: 'Potential Hire',     order: 45,  color: '#f59e0b', entry_modal: 'none',          entry_template_key: null,                send_mode: 'off' },
     { key: 'Training Day 1',     label: 'Training Day 1',     order: 50,  color: '#0891b2', entry_modal: 'training_day',  entry_template_key: 'training_day1',     send_mode: 'confirm' },
     { key: 'Training Day 2',     label: 'Training Day 2',     order: 60,  color: '#0e7490', entry_modal: 'training_day',  entry_template_key: 'training_day2',     send_mode: 'confirm' },
     { key: 'Passed Training',    label: 'Passed Training',    order: 70,  color: '#16a34a', entry_modal: 'qc_shifts',     entry_template_key: 'passed_training',   send_mode: 'confirm' },
