@@ -3742,6 +3742,9 @@ router.post('/inbox/threads/:id/parse-for-candidate', async (req, res) => {
     const hint = String(parsed.draft?.position_hint || '').trim();
     if (hint) matchedPosition = findPositionByHint(hint);
 
+    // Diagnostic log — surfaces in pm2 logs when a parse goes sideways.
+    console.log(`[parse-for-candidate] thread=${threadId} parser=${parsed.draft?.parser || 'direct'} name="${parsed.draft?.name || ''}" email="${parsed.draft?.email || ''}" phone="${parsed.draft?.phone || ''}" position_hint="${hint}" matchedPosition=${matchedPosition ? `#${matchedPosition.id}:${matchedPosition.name}${matchedPosition.created ? ' (auto-created)' : ''}` : 'NONE'}`);
+
     res.json({
       ...parsed,
       threadSubject: thread.subject,

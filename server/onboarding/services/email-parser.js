@@ -45,41 +45,62 @@ function parseIndeedBody(body) {
   // Collapse runs of whitespace within lines but keep newlines for structure.
   const lines = text.split(/\r?\n/).map(l => l.replace(/\s+/g, ' ').trim()).filter(Boolean);
 
-  // Strategy A: "<Name> applied/has applied/applied for…" on one line.
-  const inlineRe = /^([A-Z][\p{L}'`\-]+(?:\s+[A-Z][\p{L}'`\-]+)+)\s+(?:has\s+)?applied\b/u;
-  // Strategy B: Name on its own line, then an "applied" line nearby.
-  const nameAloneRe = /^([A-Z][\p{L}'`\-]+(?:\s+[A-Z][\p{L}'`\-]+)+)$/u;
+  // A name is 2-4 capitalized tokens; the last token may be a suffix like II,
+  // III, Jr, Sr. The suffix is optional and only valid as the final token.
+  const NAME_TOKEN = `[A-Z][\\p{L}'\`\\-]+`;
+  const SUFFIX_TOKEN = `(?:I{1,4}|IV|VI{0,3}|Jr\\.?|Sr\\.?|Ph\\.?D\\.?|M\\.?D\\.?)`;
+  const NAME_RE_SRC = `${NAME_TOKEN}(?:\\s+${NAME_TOKEN}){1,3}(?:\\s+${SUFFIX_TOKEN})?`;
+
+  const inlineRe = new RegExp(`^(${NAME_RE_SRC})\\s+(?:has\\s+)?applied\\b`, 'u');
+  const inlineWithPositionRe = new RegExp(
+    `^(${NAME_RE_SRC})\\s+(?:has\\s+)?applied\\s+(?:for|to)\\s+(?:your\\s+|the\\s+|a\\s+)?([A-Z][^.\\n]{2,80}?)\\s*(?:\\s+position\\b|\\s+job\\b|\\s+role\\b|\\.|$)`,
+    'u',
+  );
+  const nameAloneRe = new RegExp(`^(${NAME_RE_SRC})$`, 'u');
 
   let name = '';
+  let position = '';
   let nameIdx = -1;
+
+  // Inline with position wins — one shot for both fields.
   for (let i = 0; i < lines.length; i++) {
-    const m = inlineRe.exec(lines[i]);
-    if (m) { name = m[1]; nameIdx = i; break; }
+    const m = inlineWithPositionRe.exec(lines[i]);
+    if (m) { name = m[1]; position = m[2].trim(); nameIdx = i; break; }
   }
   if (!name) {
-    for (let i = 0; i < Math.min(lines.length, 8); i++) {
+    for (let i = 0; i < lines.length; i++) {
+      const m = inlineRe.exec(lines[i]);
+      if (m) { name = m[1]; nameIdx = i; break; }
+    }
+  }
+  if (!name) {
+    for (let i = 0; i < Math.min(lines.length, 12); i++) {
       if (!nameAloneRe.test(lines[i])) continue;
-      // Require an "applied" marker within the next 4 lines to avoid matching
-      // an unrelated capitalized phrase.
-      const next = lines.slice(i + 1, i + 5).join(' ');
+      const next = lines.slice(i + 1, i + 6).join(' ');
       if (/\bapplied\b/i.test(next)) { name = lines[i]; nameIdx = i; break; }
     }
   }
 
-  let position = '';
-  if (name && nameIdx >= 0) {
-    // Position sits between the name line and the "applied" line in the
-    // common layout. Scan forward, skipping empty/noise lines, and pick the
-    // first one that looks like a job title (short, has letters, no URL,
-    // not a greeting or the "applied" sentence itself).
-    for (let j = nameIdx + 1; j < Math.min(lines.length, nameIdx + 6); j++) {
-      const l = lines[j];
-      if (!l || /\bapplied\b/i.test(l)) continue;
-      if (/^(hi|hello|dear|view resume|view profile|unsubscribe)\b/i.test(l)) continue;
+  if (name && !position && nameIdx >= 0) {
+    // Scan forward from the name (then backward as fallback) and pick the
+    // first line that looks like a job title. Strip trailing bullet-separated
+    // noise like "Remote Customer Solutions Specialist · Full Time · $18/hr".
+    const forward = lines.slice(nameIdx + 1, nameIdx + 8);
+    const backward = lines.slice(Math.max(0, nameIdx - 3), nameIdx);
+    for (const raw of [...forward, ...backward]) {
+      const l = String(raw || '').trim();
+      if (!l) continue;
+      if (/\bapplied\b/i.test(l)) continue;
+      if (/^(hi|hello|dear|view resume|view profile|unsubscribe|forwarded|reply)\b/i.test(l)) continue;
       if (/http|www\.|@/i.test(l)) continue;
-      if (l.length > 90) continue;
-      if (!/[A-Za-z]/.test(l)) continue;
-      position = l;
+      if (l === name) continue;
+      const trimmed = l.split(/\s*[·|•|–|—|\|]\s*/)[0].trim();
+      if (trimmed.length < 3 || trimmed.length > 90) continue;
+      if (!/[A-Za-z]/.test(trimmed)) continue;
+      const words = trimmed.split(/\s+/);
+      if (words.length < 2) continue;
+      if (!/[A-Z]/.test(trimmed)) continue;
+      position = trimmed;
       break;
     }
   }
