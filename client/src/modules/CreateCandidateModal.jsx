@@ -297,7 +297,9 @@ export default function CreateCandidateModal({ threadId, onClose, onCreated }) {
 
             {parsedMeta?.draft?.position_hint && (
               <p className="ccm-hint">
-                {parsedMeta.matchedPosition
+                {parsedMeta.matchedPosition?.created
+                  ? <>Added new position: <strong>{parsedMeta.matchedPosition.name}</strong> (auto-selected). It's now in the dropdown for future candidates.</>
+                  : parsedMeta.matchedPosition
                   ? <>Matched position: <strong>{parsedMeta.matchedPosition.name}</strong> (auto-selected)</>
                   : <>Parsed position: <strong>{parsedMeta.draft.position_hint}</strong> (no exact match — pick one above)</>
                 }

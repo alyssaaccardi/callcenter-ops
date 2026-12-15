@@ -3759,20 +3759,46 @@ router.post('/inbox/threads/:id/parse-for-candidate', async (req, res) => {
 // Fuzzy-match a free-text position hint ("Remote Customer Solutions Specialist")
 // to a row in the positions table. Exact case-insensitive match wins; next
 // try normalized (strip punctuation, collapse spaces); last, substring. If
-// nothing confident matches, return null.
+// nothing matches AND the hint looks like a real job title, auto-insert it
+// as a new position on the default track so it shows up in the dropdown.
+// Returns { id, track_id, name, created: bool } | null.
 function findPositionByHint(hint) {
   const norm = s => String(s || '').toLowerCase().replace(/[^a-z0-9 ]+/g, ' ').replace(/\s+/g, ' ').trim();
   const target = norm(hint);
   if (!target) return null;
+
   const rows = db.prepare('SELECT id, track_id, key, name FROM positions WHERE active = 1').all();
   for (const r of rows) {
-    if (norm(r.name) === target) return r;
+    if (norm(r.name) === target) return { ...r, created: false };
   }
   for (const r of rows) {
     const n = norm(r.name);
-    if (target.includes(n) || n.includes(target)) return r;
+    if (n && (target.includes(n) || n.includes(target))) return { ...r, created: false };
   }
-  return null;
+
+  // No match — auto-add as a new position so the admin doesn't have to
+  // create it manually before saving the candidate. Guard against junk:
+  // reasonable length, at least one letter, and not just one word.
+  const cleanName = String(hint).trim().replace(/\s+/g, ' ');
+  if (cleanName.length < 3 || cleanName.length > 80) return null;
+  if (!/[A-Za-z]/.test(cleanName)) return null;
+
+  const defaultTrack = db.prepare("SELECT id FROM tracks WHERE key = 'us' AND active = 1").get();
+  if (!defaultTrack) return null;
+  const key = target.replace(/\s+/g, '_').slice(0, 48);
+
+  try {
+    const info = db.prepare(`
+      INSERT INTO positions (track_id, key, name, active) VALUES (?, ?, ?, 1)
+    `).run(defaultTrack.id, key, cleanName);
+    recordActivity('system', 'position_auto_created', 'onboarding', 'positions', { position_id: info.lastInsertRowid, name: cleanName, source: 'indeed_parse' });
+    return { id: info.lastInsertRowid, track_id: defaultTrack.id, key, name: cleanName, created: true };
+  } catch (err) {
+    // UNIQUE constraint — rare race with a previous parse creating the same
+    // slug under a different name. Fall back to lookup by key.
+    const existing = db.prepare('SELECT id, track_id, key, name FROM positions WHERE track_id = ? AND key = ?').get(defaultTrack.id, key);
+    return existing ? { ...existing, created: false } : null;
+  }
 }
 
 router.post('/inbox/threads/:id/create-candidate', async (req, res) => {
