@@ -3703,6 +3703,39 @@ router.post('/inbox/threads/:id/parse-for-candidate', async (req, res) => {
   try {
     const parsed = await emailParser.parseThreadForCandidate(thread);
 
+    // For job-board threads the body rarely contains the applicant's contact
+    // info, but the attached resume usually does. Try to pull email + phone
+    // out of the first PDF attachment and prefill the draft. This is
+    // best-effort — failures are silent and the admin can still type.
+    let resumeExtract = null;
+    const likelyResume = (parsed.attachments || []).find(att => {
+      const mime = String(att.mimeType || '').toLowerCase();
+      const name = String(att.filename || '').toLowerCase();
+      return mime.includes('pdf') || /\.pdf$/.test(name);
+    });
+    if (likelyResume && parsed.requiresEmailFromAdmin) {
+      try {
+        const { buffer } = await gmail.getAttachment({
+          messageId: likelyResume.messageId,
+          attachmentId: likelyResume.attachmentId,
+        });
+        const extracted = await emailParser.extractContactFromResume({
+          buffer,
+          mimeType: likelyResume.mimeType,
+          filename: likelyResume.filename,
+        });
+        if (extracted.email || extracted.phone) {
+          resumeExtract = { ...extracted, filename: likelyResume.filename };
+          // Merge into the draft. Resume values trump what we had before
+          // (empty strings for job-board drafts, Claude guesses otherwise).
+          if (extracted.email) parsed.draft.email = extracted.email;
+          if (extracted.phone) parsed.draft.phone = extracted.phone;
+        }
+      } catch (err) {
+        console.warn('[parse-for-candidate] resume extract failed:', err.message);
+      }
+    }
+
     // Try to map a parsed position_hint onto an actual DB position row. The
     // client uses matchedPositionId to preselect the Position dropdown.
     let matchedPosition = null;
@@ -3714,7 +3747,8 @@ router.post('/inbox/threads/:id/parse-for-candidate', async (req, res) => {
       threadSubject: thread.subject,
       existingCandidateId: thread.candidateId,
       existingCandidateName: thread.candidateName,
-      matchedPosition, // { id, track_id, name } | null
+      matchedPosition,   // { id, track_id, name } | null
+      resumeExtract,     // { email, phone, filename } | null — provenance badge in the modal
     });
   } catch (error) {
     console.error('[onboarding] parse-for-candidate failed:', error.message);

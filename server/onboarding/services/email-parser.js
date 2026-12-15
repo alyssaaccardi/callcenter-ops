@@ -3,6 +3,8 @@
 // through Anthropic to extract the real applicant details from the body.
 
 const Anthropic = require('@anthropic-ai/sdk');
+let PDFParse = null;
+try { ({ PDFParse } = require('pdf-parse')); } catch (_) { /* optional dep */ }
 
 const JOB_BOARD_PATTERNS = [
   /(?:^|@|\.)indeed\.com$/i,
@@ -336,6 +338,65 @@ async function parseThreadForCandidate(thread) {
   };
 }
 
+// Read a resume attachment (PDF/plain text — DOCX intentionally skipped for
+// now) and pluck out the first email + phone we can find. Returns {} when
+// nothing useful is parseable. Never throws — resume parsing is best-effort.
+async function extractContactFromResume({ buffer, mimeType, filename }) {
+  if (!buffer || !buffer.length) return {};
+  const mime = String(mimeType || '').toLowerCase();
+  const name = String(filename || '').toLowerCase();
+  const isPdf = mime.includes('pdf') || /\.pdf$/.test(name);
+  const isText = mime.startsWith('text/') || /\.(txt|md)$/.test(name);
+
+  let text = '';
+  try {
+    if (isPdf && PDFParse) {
+      const parser = new PDFParse({ data: buffer });
+      const result = await parser.getText();
+      text = String(result?.text || '');
+      try { await parser.destroy?.(); } catch (_) { /* ignore */ }
+    } else if (isText) {
+      text = buffer.toString('utf8');
+    } else {
+      return {}; // DOCX / RTF / images — out of scope for now
+    }
+  } catch (err) {
+    console.warn('[resume-parse] failed:', err.message);
+    return {};
+  }
+
+  if (!text) return {};
+
+  // Trim obvious noise before matching so we don't pick up "Sent from my
+  // iPhone" footer artifacts from PDF→text conversion.
+  const normalized = text.replace(/\s+/g, ' ').trim();
+
+  // First plausible email. Skip common noreply / relay senders in case a
+  // signature line snuck into the resume text.
+  const emailRe = /\b[A-Za-z0-9._%+\-]+@[A-Za-z0-9.\-]+\.[A-Za-z]{2,}\b/g;
+  let email = '';
+  for (const m of normalized.match(emailRe) || []) {
+    const lower = m.toLowerCase();
+    if (/^(noreply|no-reply|donotreply|do-not-reply)@/i.test(lower)) continue;
+    if (/@(indeed|indeedemail|linkedin|ziprecruiter|glassdoor|monster|careerbuilder)\.com$/i.test(lower)) continue;
+    email = lower;
+    break;
+  }
+
+  // Phone — try a few common US-ish shapes. Keep the original formatting.
+  const phoneRes = [
+    /\+?1?[\s\-.]?\(?\d{3}\)?[\s\-.]?\d{3}[\s\-.]?\d{4}\b/,
+    /\b\d{3}[\s\-.]\d{3}[\s\-.]\d{4}\b/,
+  ];
+  let phone = '';
+  for (const re of phoneRes) {
+    const m = normalized.match(re);
+    if (m) { phone = m[0].trim(); break; }
+  }
+
+  return { email, phone };
+}
+
 module.exports = {
   parseThreadForCandidate,
   isJobBoardAddress,
@@ -344,4 +405,5 @@ module.exports = {
   extractEmailAddress,
   extractDisplayName,
   parseIndeedBody,
+  extractContactFromResume,
 };

@@ -237,7 +237,10 @@ export default function CreateCandidateModal({ threadId, onClose, onCreated }) {
                 <div>
                   <strong>{parsedMeta.isIndeed ? 'Indeed application' : 'Job-board application'}:</strong>{' '}
                   the sender address ({parsedMeta.senderAddress}) is the relay, not the candidate's real email.
-                  Enter the applicant's actual email below.
+                  {parsedMeta.resumeExtract?.email || parsedMeta.resumeExtract?.phone
+                    ? <> We pulled contact info off the attached resume — <strong>please verify</strong> before saving.</>
+                    : <> Enter the applicant's actual email below.</>
+                  }
                 </div>
               </div>
             )}
@@ -251,7 +254,13 @@ export default function CreateCandidateModal({ threadId, onClose, onCreated }) {
               />
             </label>
             <label className={parsedMeta?.requiresEmailFromAdmin && !draft.email.trim() ? 'ccm-field-attention' : ''}>
-              Email {parsedMeta?.requiresEmailFromAdmin && <small>(applicant's real email — not the relay)</small>}
+              Email
+              {parsedMeta?.resumeExtract?.email && parsedMeta.resumeExtract.email === draft.email && (
+                <small className="ccm-source-tag">from resume</small>
+              )}
+              {parsedMeta?.requiresEmailFromAdmin && !parsedMeta?.resumeExtract?.email && (
+                <small>(applicant's real email — not the relay)</small>
+              )}
               <input
                 type="email"
                 value={draft.email}
@@ -259,7 +268,11 @@ export default function CreateCandidateModal({ threadId, onClose, onCreated }) {
                 onChange={e => setDraft(d => ({ ...d, email: e.target.value }))}
               />
             </label>
-            <label>Phone
+            <label>
+              Phone
+              {parsedMeta?.resumeExtract?.phone && parsedMeta.resumeExtract.phone === draft.phone && (
+                <small className="ccm-source-tag">from resume</small>
+              )}
               <input
                 type="tel"
                 value={draft.phone}
