@@ -2,9 +2,11 @@ import { useCallback, useEffect, useMemo, useState } from 'react';
 import {
   X, Edit2, Save, Trash2, Merge, FileText, Calendar, Video, Mail,
   Clock, User as UserIcon, AlertTriangle, CheckCircle2, Users, Phone,
+  ClipboardList,
 } from 'lucide-react';
 import api from '../api';
 import LogCallModal from './LogCallModal';
+import InterviewChecklistModal from './InterviewChecklistModal';
 
 const STAGE_COLORS = {
   'New':                'var(--surface-sunken)',
@@ -68,20 +70,25 @@ export default function CandidateDrawer({
   const [callAttempts, setCallAttempts] = useState([]);
   const [logCallOpen, setLogCallOpen] = useState(false);
   const [application, setApplication] = useState(null);
+  const [checklists, setChecklists] = useState([]);
+  const [openChecklist, setOpenChecklist] = useState(null); // the checklist row currently open in the modal
+  const [creatingChecklist, setCreatingChecklist] = useState(false);
 
   const load = useCallback(async () => {
     if (!candidateId) return;
     setLoading(true);
     try {
-      const [detail, board, calls, app] = await Promise.all([
+      const [detail, board, calls, app, lists] = await Promise.all([
         api.get(`/api/onboarding/candidates/${candidateId}`),
         api.get('/api/onboarding'),
         api.get(`/api/onboarding/candidates/${candidateId}/call-attempts`),
         api.get(`/api/onboarding/candidates/${candidateId}/application`).catch(() => ({ data: { submitted: false } })),
+        api.get(`/api/onboarding/candidates/${candidateId}/interview-checklists`).catch(() => ({ data: { checklists: [] } })),
       ]);
       setData(detail.data);
       setCallAttempts(calls.data.attempts || []);
       setApplication(app.data);
+      setChecklists(lists.data.checklists || []);
       setBoardMeta({ tracks: board.data.tracks || [], positions: board.data.positions || [] });
       setForm({
         name: detail.data.candidate.name || '',
@@ -279,6 +286,55 @@ export default function CandidateDrawer({
               </section>
             )}
 
+            {stageShowsChecklistSection(candidate.stage) && (
+              <section className="cdrawer-section">
+                <h3>Interview Checklist</h3>
+                {checklists.length === 0 && candidate.stage === 'Interview Set' && (
+                  <div className="cdrawer-muted" style={{ fontSize: 12, marginBottom: 6 }}>
+                    <AlertTriangle size={12} style={{ verticalAlign: '-2px', color: '#b45309' }} /> No checklist on file yet.
+                  </div>
+                )}
+                <div className="cdrawer-checklist-list">
+                  {checklists.map(cl => (
+                    <button
+                      type="button"
+                      key={cl.id}
+                      className={`cdrawer-checklist-row${cl.completed_at ? ' is-complete' : ' is-draft'}`}
+                      onClick={() => setOpenChecklist(cl)}
+                    >
+                      <span className="cdrawer-checklist-icon">
+                        {cl.completed_at ? <CheckCircle2 size={14} /> : <ClipboardList size={14} />}
+                      </span>
+                      <span className="cdrawer-checklist-main">
+                        <strong>{cl.completed_at ? 'Completed' : 'Draft'}</strong>
+                        <span className="cdrawer-muted"> · {fmtDateTime(cl.completed_at || cl.updated_at || cl.created_at)}</span>
+                      </span>
+                      <span className="cdrawer-muted">{cl.updated_by || cl.created_by}</span>
+                    </button>
+                  ))}
+                </div>
+                <button
+                  type="button"
+                  className="cdrawer-add-call"
+                  disabled={creatingChecklist}
+                  onClick={async () => {
+                    setCreatingChecklist(true);
+                    try {
+                      const { data } = await api.post(`/api/onboarding/candidates/${candidateId}/interview-checklists`);
+                      await load();
+                      setOpenChecklist(data.checklist);
+                    } catch (e) {
+                      setError(e.response?.data?.error || 'Could not create checklist.');
+                    } finally {
+                      setCreatingChecklist(false);
+                    }
+                  }}
+                >
+                  <ClipboardList size={12} /> {creatingChecklist ? 'Creating…' : 'New interview checklist'}
+                </button>
+              </section>
+            )}
+
             {application?.submitted && (
               <section className="cdrawer-section">
                 <h3>Application</h3>
@@ -429,6 +485,30 @@ export default function CandidateDrawer({
           onDone={() => { setLogCallOpen(false); void load(); }}
         />
       )}
+      {openChecklist && candidate && (
+        <InterviewChecklistModal
+          candidate={candidate}
+          checklist={openChecklist}
+          onClose={() => setOpenChecklist(null)}
+          onSaved={() => { void load(); }}
+        />
+      )}
     </div>
   );
+}
+
+// Show the checklist UI for Interview Set and anything after it, so admins can
+// create/view the record retroactively (reschedules, back-filling history).
+function stageShowsChecklistSection(stage) {
+  return [
+    'Interview Set',
+    'Interview Passed',
+    'Potential Hire',
+    'Training Day 1',
+    'Training Day 2',
+    'Passed Training',
+    'Hired',
+    'No-Show',
+    'Rejected',
+  ].includes(stage);
 }

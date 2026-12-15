@@ -341,6 +341,20 @@ export default function OnboardingBoard() {
       setInterviewTarget({ candidate, interview: candidate.interview || null });
       return;
     }
+    // Soft gate: moving out of Interview Set to a forward stage without a
+    // completed interview checklist. Skip the warning for No-Show / Rejected
+    // / Withdrawn / Unresponsive since those paths mean the interview didn't
+    // happen cleanly (or at all).
+    if (candidate.stage === INTERVIEW_STAGE
+        && ['Interview Passed', 'Potential Hire', 'Training Day 1'].includes(stage)
+        && (candidate.interview_checklist_completed_count || 0) === 0) {
+      const proceed = window.confirm(
+        `No interview checklist has been completed for ${candidate.name}. `
+        + `Continue moving them to ${stage} anyway?\n\n`
+        + `(You can fill one out from the candidate drawer.)`,
+      );
+      if (!proceed) return;
+    }
     if (candidate.stage === INTERVIEW_STAGE && ['Interview Passed', 'No-Show', 'Rejected'].includes(stage)) {
       setOutcomeTarget({ candidate, interview: candidate.interview || null });
       return;
@@ -621,6 +635,12 @@ export default function OnboardingBoard() {
                         )}
                         {candidate.knockout_flags_json && candidate.knockout_flags_json !== '[]' && (
                           <span className="onboarding-badge is-crit" title="Knockout flags on application">⚠ Flag</span>
+                        )}
+                        {stage === 'Interview Set' && (candidate.interview_checklist_completed_count || 0) === 0 && (
+                          <span className="onboarding-badge is-warn" title="Interview checklist not filled out">⚠ Checklist</span>
+                        )}
+                        {(candidate.interview_checklist_completed_count || 0) > 0 && (
+                          <span className="onboarding-badge is-ok" title="Interview checklist completed">Checklist ✓</span>
                         )}
                       </div>
 

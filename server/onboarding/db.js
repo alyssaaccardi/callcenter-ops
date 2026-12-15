@@ -376,6 +376,24 @@ CREATE INDEX IF NOT EXISTS idx_pipeline_stages_order ON pipeline_stages(sort_ord
   seed(defaults);
 })();
 
+// Interview checklists. One row per interview attempt — admins create a new
+// one each time a candidate is interviewed (even after a reschedule). The
+// answers_json blob holds the 14 checklist items + 12 free-text questions;
+// completed_at goes from NULL → timestamp when the admin hits "Mark complete".
+db.exec(`
+CREATE TABLE IF NOT EXISTS interview_checklists (
+  id INTEGER PRIMARY KEY AUTOINCREMENT,
+  candidate_id INTEGER NOT NULL,
+  answers_json TEXT NOT NULL DEFAULT '{}',
+  created_by TEXT NOT NULL,
+  created_at TEXT NOT NULL DEFAULT (datetime('now')),
+  updated_by TEXT NOT NULL,
+  updated_at TEXT NOT NULL DEFAULT (datetime('now')),
+  completed_at TEXT
+);
+CREATE INDEX IF NOT EXISTS idx_interview_checklists_candidate ON interview_checklists(candidate_id, created_at DESC);
+`);
+
 // Default stuck thresholds (per-stage, days). Admin can override via settings.
 db.prepare(`INSERT OR IGNORE INTO settings (key, value) VALUES ('stuck_thresholds_json', ?)`).run(JSON.stringify({
   'New': 7,

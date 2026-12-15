@@ -199,6 +199,18 @@ function getBoard() {
   const failedByCandidate = Object.create(null);
   for (const row of failedCallStats) failedByCandidate[row.candidate_id] = row.failed_attempts;
 
+  // Interview checklist status per candidate — used for the kanban badge and
+  // the soft gate warning when moving a candidate out of Interview Set.
+  const checklistStats = db.prepare(`
+    SELECT candidate_id,
+           COUNT(*) AS total,
+           SUM(CASE WHEN completed_at IS NOT NULL THEN 1 ELSE 0 END) AS completed
+    FROM interview_checklists
+    GROUP BY candidate_id
+  `).all();
+  const checklistByCandidate = Object.create(null);
+  for (const row of checklistStats) checklistByCandidate[row.candidate_id] = row;
+
   for (const c of candidates) {
     const stats = callStatsByCandidate[c.id];
     c.call_attempt_count = stats?.attempts || 0;
@@ -211,6 +223,9 @@ function getBoard() {
     const badges = badgesByCandidate[c.id];
     c.unread_count = badges?.unread_count || 0;
     c.needs_reply_count = badges?.needs_reply_count || 0;
+    const ck = checklistByCandidate[c.id];
+    c.interview_checklist_count = ck?.total || 0;
+    c.interview_checklist_completed_count = ck?.completed || 0;
   }
 
   const tracks = db.prepare('SELECT id, key, name FROM tracks WHERE active = 1 ORDER BY name').all();
@@ -306,6 +321,94 @@ router.delete('/candidates/:id/notes/:noteId', (req, res) => {
   }
   db.prepare('DELETE FROM notes WHERE id = ?').run(noteId);
   recordActivity(me, 'note_deleted', 'candidate', candidateId, { note_id: noteId });
+  broadcast({ type: 'refresh' });
+  res.json({ ok: true });
+});
+
+// ── Interview checklists ───────────────────────────────────────────────────
+// One per interview attempt, not per candidate. Admin creates a new one each
+// time the candidate interviews so reschedules keep separate history.
+router.get('/candidates/:id/interview-checklists', (req, res) => {
+  const candidateId = Number(req.params.id);
+  if (!Number.isInteger(candidateId)) return res.status(400).json({ error: 'Invalid candidate id' });
+  const rows = db.prepare(`
+    SELECT id, candidate_id, answers_json, created_by, created_at,
+           updated_by, updated_at, completed_at
+    FROM interview_checklists
+    WHERE candidate_id = ?
+    ORDER BY created_at DESC, id DESC
+  `).all(candidateId).map(r => ({
+    ...r,
+    answers: (() => { try { return JSON.parse(r.answers_json || '{}'); } catch (_) { return {}; } })(),
+    answers_json: undefined,
+  }));
+  res.json({ checklists: rows });
+});
+
+router.post('/candidates/:id/interview-checklists', (req, res) => {
+  const candidateId = Number(req.params.id);
+  if (!Number.isInteger(candidateId)) return res.status(400).json({ error: 'Invalid candidate id' });
+  const candidate = db.prepare('SELECT id FROM candidates WHERE id = ?').get(candidateId);
+  if (!candidate) return res.status(404).json({ error: 'Candidate not found' });
+  const me = actor(req);
+  const info = db.prepare(`
+    INSERT INTO interview_checklists (candidate_id, answers_json, created_by, updated_by)
+    VALUES (?, '{}', ?, ?)
+  `).run(candidateId, me, me);
+  recordActivity(me, 'interview_checklist_created', 'candidate', candidateId, { checklist_id: info.lastInsertRowid });
+  broadcast({ type: 'refresh' });
+  const row = db.prepare('SELECT id, candidate_id, answers_json, created_by, created_at, updated_by, updated_at, completed_at FROM interview_checklists WHERE id = ?').get(info.lastInsertRowid);
+  res.json({ checklist: { ...row, answers: {}, answers_json: undefined } });
+});
+
+router.patch('/interview-checklists/:id', (req, res) => {
+  const id = Number(req.params.id);
+  if (!Number.isInteger(id)) return res.status(400).json({ error: 'Invalid checklist id' });
+  const existing = db.prepare('SELECT * FROM interview_checklists WHERE id = ?').get(id);
+  if (!existing) return res.status(404).json({ error: 'Checklist not found' });
+  const me = actor(req);
+  const answers = req.body?.answers;
+  if (!answers || typeof answers !== 'object') return res.status(400).json({ error: 'answers object required' });
+  // Size guard: 14 checklist items * (bool+note) + 12 questions can't reasonably exceed ~16 KB.
+  const json = JSON.stringify(answers);
+  if (json.length > 64 * 1024) return res.status(400).json({ error: 'Payload too large' });
+  db.prepare(`
+    UPDATE interview_checklists
+    SET answers_json = ?, updated_by = ?, updated_at = datetime('now')
+    WHERE id = ?
+  `).run(json, me, id);
+  recordActivity(me, 'interview_checklist_updated', 'candidate', existing.candidate_id, { checklist_id: id });
+  const row = db.prepare('SELECT id, candidate_id, answers_json, created_by, created_at, updated_by, updated_at, completed_at FROM interview_checklists WHERE id = ?').get(id);
+  res.json({ checklist: { ...row, answers: JSON.parse(row.answers_json || '{}'), answers_json: undefined } });
+});
+
+router.post('/interview-checklists/:id/complete', (req, res) => {
+  const id = Number(req.params.id);
+  if (!Number.isInteger(id)) return res.status(400).json({ error: 'Invalid checklist id' });
+  const existing = db.prepare('SELECT * FROM interview_checklists WHERE id = ?').get(id);
+  if (!existing) return res.status(404).json({ error: 'Checklist not found' });
+  const me = actor(req);
+  db.prepare(`
+    UPDATE interview_checklists
+    SET completed_at = datetime('now'), updated_by = ?, updated_at = datetime('now')
+    WHERE id = ?
+  `).run(me, id);
+  recordActivity(me, 'interview_checklist_completed', 'candidate', existing.candidate_id, { checklist_id: id });
+  broadcast({ type: 'refresh' });
+  res.json({ ok: true });
+});
+
+router.delete('/interview-checklists/:id', (req, res) => {
+  const id = Number(req.params.id);
+  if (!Number.isInteger(id)) return res.status(400).json({ error: 'Invalid checklist id' });
+  const existing = db.prepare('SELECT * FROM interview_checklists WHERE id = ?').get(id);
+  if (!existing) return res.status(404).json({ error: 'Checklist not found' });
+  const me = actor(req);
+  if (existing.created_by !== me && !isSuperAdmin(req)) {
+    return res.status(403).json({ error: 'Only the author or a super admin can delete this checklist.' });
+  }
+  db.prepare('DELETE FROM interview_checklists WHERE id = ?').run(id);
+  recordActivity(me, 'interview_checklist_deleted', 'candidate', existing.candidate_id, { checklist_id: id });
   broadcast({ type: 'refresh' });
   res.json({ ok: true });
 });
