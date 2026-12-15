@@ -24,6 +24,67 @@ function isJobBoardAddress(email) {
   return JOB_BOARD_PATTERNS.some(re => re.test(addr));
 }
 
+function isIndeedAddress(email) {
+  if (!email) return false;
+  return /@(?:[\w-]+\.)*indeed(?:email)?\.com$/i.test(String(email).trim().toLowerCase());
+}
+
+// Indeed emails use a predictable layout: candidate name near the top of the
+// body, followed by the position they applied for, then "applied with their
+// resume attached". We parse this deterministically so the admin doesn't
+// depend on Claude for a trivially structured email.
+//
+// Example body shape:
+//   Talesia Berry
+//   Remote Customer Solutions Specialist
+//   applied with their resume attached
+function parseIndeedBody(body) {
+  const text = String(body || '').replace(/ /g, ' ');
+  // Collapse runs of whitespace within lines but keep newlines for structure.
+  const lines = text.split(/\r?\n/).map(l => l.replace(/\s+/g, ' ').trim()).filter(Boolean);
+
+  // Strategy A: "<Name> applied/has applied/applied for…" on one line.
+  const inlineRe = /^([A-Z][\p{L}'`\-]+(?:\s+[A-Z][\p{L}'`\-]+)+)\s+(?:has\s+)?applied\b/u;
+  // Strategy B: Name on its own line, then an "applied" line nearby.
+  const nameAloneRe = /^([A-Z][\p{L}'`\-]+(?:\s+[A-Z][\p{L}'`\-]+)+)$/u;
+
+  let name = '';
+  let nameIdx = -1;
+  for (let i = 0; i < lines.length; i++) {
+    const m = inlineRe.exec(lines[i]);
+    if (m) { name = m[1]; nameIdx = i; break; }
+  }
+  if (!name) {
+    for (let i = 0; i < Math.min(lines.length, 8); i++) {
+      if (!nameAloneRe.test(lines[i])) continue;
+      // Require an "applied" marker within the next 4 lines to avoid matching
+      // an unrelated capitalized phrase.
+      const next = lines.slice(i + 1, i + 5).join(' ');
+      if (/\bapplied\b/i.test(next)) { name = lines[i]; nameIdx = i; break; }
+    }
+  }
+
+  let position = '';
+  if (name && nameIdx >= 0) {
+    // Position sits between the name line and the "applied" line in the
+    // common layout. Scan forward, skipping empty/noise lines, and pick the
+    // first one that looks like a job title (short, has letters, no URL,
+    // not a greeting or the "applied" sentence itself).
+    for (let j = nameIdx + 1; j < Math.min(lines.length, nameIdx + 6); j++) {
+      const l = lines[j];
+      if (!l || /\bapplied\b/i.test(l)) continue;
+      if (/^(hi|hello|dear|view resume|view profile|unsubscribe)\b/i.test(l)) continue;
+      if (/http|www\.|@/i.test(l)) continue;
+      if (l.length > 90) continue;
+      if (!/[A-Za-z]/.test(l)) continue;
+      position = l;
+      break;
+    }
+  }
+
+  return { name, position };
+}
+
 function isVoicemailAddress(email) {
   if (!email) return false;
   const addr = String(email).toLowerCase();
@@ -212,12 +273,33 @@ async function parseThreadForCandidate(thread) {
   const needsAi = isVoicemail || isJobBoard;
 
   let draft;
+  const isIndeed = isIndeedAddress(senderAddr);
   if (isVoicemail) {
     const body = pickBody(thread.messages);
     draft = await parseVoicemailCallback({ fromRaw, subject, body, source: sourceLabel });
   } else if (isJobBoard) {
     const body = pickBody(thread.messages);
-    draft = await parseWithAnthropic({ fromRaw, subject, body, source: sourceLabel });
+    // Indeed: try the deterministic parser first. Claude is still a fallback
+    // when the body format changes, but the common case works without AI.
+    if (isIndeed) {
+      const regexParse = parseIndeedBody(body);
+      if (regexParse.name) {
+        draft = {
+          name: regexParse.name,
+          email: '', // Indeed never puts the applicant's email in the body.
+          phone: '',
+          position_hint: regexParse.position || '',
+          confidence: 'high',
+          parser: 'indeed_regex',
+        };
+      } else {
+        draft = await parseWithAnthropic({ fromRaw, subject, body, source: sourceLabel });
+        draft.parser = 'anthropic';
+      }
+    } else {
+      draft = await parseWithAnthropic({ fromRaw, subject, body, source: sourceLabel });
+      draft.parser = 'anthropic';
+    }
   } else {
     draft = {
       name: extractDisplayName(fromRaw),
@@ -246,13 +328,20 @@ async function parseThreadForCandidate(thread) {
     draft,
     attachments,
     subject,
+    senderAddress: senderAddr,
+    isIndeed,
+    // The admin must supply the real applicant email for any job-board
+    // relay — the From address is the relay, not the applicant.
+    requiresEmailFromAdmin: isJobBoard,
   };
 }
 
 module.exports = {
   parseThreadForCandidate,
   isJobBoardAddress,
+  isIndeedAddress,
   isVoicemailAddress,
   extractEmailAddress,
   extractDisplayName,
+  parseIndeedBody,
 };

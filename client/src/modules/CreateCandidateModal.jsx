@@ -51,6 +51,12 @@ export default function CreateCandidateModal({ threadId, onClose, onCreated }) {
         email: data.draft?.email || '',
         phone: data.draft?.phone || '',
       });
+      // Auto-pick the matched position (and its track) when the server was able
+      // to map the parsed position hint to a real DB row.
+      if (data.matchedPosition?.id) {
+        setTrackId(String(data.matchedPosition.track_id));
+        setPositionId(String(data.matchedPosition.id));
+      }
       setAttachments(data.attachments || []);
       const likely = (data.attachments || []).find(isLikelyResume);
       setSelectedAttachment(likely ? `${likely.messageId}:${likely.attachmentId}` : '');
@@ -225,6 +231,17 @@ export default function CreateCandidateModal({ threadId, onClose, onCreated }) {
               </div>
             )}
 
+            {parsedMeta?.requiresEmailFromAdmin && (
+              <div className="ccm-indeed-banner">
+                <AlertTriangle size={14} />
+                <div>
+                  <strong>{parsedMeta.isIndeed ? 'Indeed application' : 'Job-board application'}:</strong>{' '}
+                  the sender address ({parsedMeta.senderAddress}) is the relay, not the candidate's real email.
+                  Enter the applicant's actual email below.
+                </div>
+              </div>
+            )}
+
             <label>Full name
               <input
                 required
@@ -233,10 +250,12 @@ export default function CreateCandidateModal({ threadId, onClose, onCreated }) {
                 onChange={e => setDraft(d => ({ ...d, name: e.target.value }))}
               />
             </label>
-            <label>Email
+            <label className={parsedMeta?.requiresEmailFromAdmin && !draft.email.trim() ? 'ccm-field-attention' : ''}>
+              Email {parsedMeta?.requiresEmailFromAdmin && <small>(applicant's real email — not the relay)</small>}
               <input
                 type="email"
                 value={draft.email}
+                placeholder={parsedMeta?.requiresEmailFromAdmin ? 'applicant@example.com' : ''}
                 onChange={e => setDraft(d => ({ ...d, email: e.target.value }))}
               />
             </label>
@@ -264,7 +283,12 @@ export default function CreateCandidateModal({ threadId, onClose, onCreated }) {
             </div>
 
             {parsedMeta?.draft?.position_hint && (
-              <p className="ccm-hint">AI suggested position: <strong>{parsedMeta.draft.position_hint}</strong></p>
+              <p className="ccm-hint">
+                {parsedMeta.matchedPosition
+                  ? <>Matched position: <strong>{parsedMeta.matchedPosition.name}</strong> (auto-selected)</>
+                  : <>Parsed position: <strong>{parsedMeta.draft.position_hint}</strong> (no exact match — pick one above)</>
+                }
+              </p>
             )}
 
             <div className="ccm-attachments">

@@ -543,7 +543,8 @@ db.exec('CREATE INDEX IF NOT EXISTS idx_email_messages_outbound ON email_message
 const seedTrack = db.prepare('INSERT OR IGNORE INTO tracks (key, name) VALUES (?, ?)');
 seedTrack.run('us', 'US');
 const usTrack = db.prepare("SELECT id FROM tracks WHERE key = 'us'").get();
-db.prepare('INSERT OR IGNORE INTO positions (track_id, key, name) VALUES (?, ?, ?)')
-  .run(usTrack.id, 'telephone_operator', 'Telephone Operator');
+const seedPosition = db.prepare('INSERT OR IGNORE INTO positions (track_id, key, name) VALUES (?, ?, ?)');
+seedPosition.run(usTrack.id, 'telephone_operator', 'Telephone Operator');
+seedPosition.run(usTrack.id, 'remote_customer_solutions_specialist', 'Remote Customer Solutions Specialist');
 
 module.exports = { db, DB_PATH };

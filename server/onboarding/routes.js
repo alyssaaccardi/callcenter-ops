@@ -3702,17 +3702,44 @@ router.post('/inbox/threads/:id/parse-for-candidate', async (req, res) => {
   if (!thread) return res.status(404).json({ error: 'Thread not found in cache' });
   try {
     const parsed = await emailParser.parseThreadForCandidate(thread);
+
+    // Try to map a parsed position_hint onto an actual DB position row. The
+    // client uses matchedPositionId to preselect the Position dropdown.
+    let matchedPosition = null;
+    const hint = String(parsed.draft?.position_hint || '').trim();
+    if (hint) matchedPosition = findPositionByHint(hint);
+
     res.json({
       ...parsed,
       threadSubject: thread.subject,
       existingCandidateId: thread.candidateId,
       existingCandidateName: thread.candidateName,
+      matchedPosition, // { id, track_id, name } | null
     });
   } catch (error) {
     console.error('[onboarding] parse-for-candidate failed:', error.message);
     res.status(500).json({ error: error.message || 'Parse failed' });
   }
 });
+
+// Fuzzy-match a free-text position hint ("Remote Customer Solutions Specialist")
+// to a row in the positions table. Exact case-insensitive match wins; next
+// try normalized (strip punctuation, collapse spaces); last, substring. If
+// nothing confident matches, return null.
+function findPositionByHint(hint) {
+  const norm = s => String(s || '').toLowerCase().replace(/[^a-z0-9 ]+/g, ' ').replace(/\s+/g, ' ').trim();
+  const target = norm(hint);
+  if (!target) return null;
+  const rows = db.prepare('SELECT id, track_id, key, name FROM positions WHERE active = 1').all();
+  for (const r of rows) {
+    if (norm(r.name) === target) return r;
+  }
+  for (const r of rows) {
+    const n = norm(r.name);
+    if (target.includes(n) || n.includes(target)) return r;
+  }
+  return null;
+}
 
 router.post('/inbox/threads/:id/create-candidate', async (req, res) => {
   const threadId = String(req.params.id);

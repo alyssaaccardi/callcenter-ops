@@ -1345,3 +1345,56 @@
   font-size: 12px;
   font-weight: 600;
 }
+
+/* ─── "New candidate" button — in-your-face variant ──────────────────── */
+.ib-new-candidate-btn {
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  gap: 6px;
+  padding: 7px 14px;
+  border: 0;
+  border-radius: var(--r-sm, 6px);
+  background: #16a34a;
+  color: #fff;
+  font: 700 12px var(--font-sans);
+  cursor: pointer;
+  letter-spacing: 0.02em;
+  box-shadow: 0 1px 2px rgba(0,0,0,0.08);
+  text-transform: uppercase;
+}
+.ib-new-candidate-btn:hover:not(:disabled) { background: #15803d; }
+.ib-new-candidate-btn:disabled { opacity: 0.55; cursor: not-allowed; }
+
+/* Job-board threads get an orange pulse so unlinked Indeed applications
+   stand out from the rest of the action bar. */
+.ib-new-candidate-btn.is-job-board {
+  background: #f59e0b;
+  color: #111;
+  animation: ibNewCandidatePulse 2.2s ease-in-out infinite;
+  box-shadow: 0 0 0 0 rgba(245, 158, 11, 0.5);
+}
+.ib-new-candidate-btn.is-job-board:hover:not(:disabled) { background: #d97706; color: #fff; }
+@keyframes ibNewCandidatePulse {
+  0%, 100% { box-shadow: 0 0 0 0 rgba(245, 158, 11, 0.55); }
+  50%      { box-shadow: 0 0 0 8px rgba(245, 158, 11, 0); }
+}
+
+/* ─── Create modal: Indeed warning banner + required field highlight ── */
+.ccm-indeed-banner {
+  display: flex;
+  gap: 8px;
+  align-items: flex-start;
+  padding: 10px 12px;
+  background: #fef3c7;
+  border: 1px solid #fcd34d;
+  border-left: 3px solid #d97706;
+  border-radius: var(--r-sm, 6px);
+  margin-bottom: 10px;
+  font-size: 12px;
+  color: #78350f;
+}
+.ccm-indeed-banner svg { flex-shrink: 0; margin-top: 2px; color: #d97706; }
+.ccm-indeed-banner strong { font-weight: 700; }
+.ccm-field-attention input { border-color: #d97706; background: #fffbeb; }
+.ccm-field-attention small { color: #92400e; font-weight: 600; margin-left: 4px; }

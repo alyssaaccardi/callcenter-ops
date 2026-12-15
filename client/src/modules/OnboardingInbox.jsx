@@ -11,6 +11,13 @@ import {
 function isVoicemailFrom(fromAddress) {
   return /urphonemessages\.com/i.test(String(fromAddress || ''));
 }
+
+// Job-board forwards carry a real applicant in the body — not the sender.
+// Used to make the "New candidate" button extra prominent on these threads.
+function isJobBoardFrom(fromAddress) {
+  return /@(?:[\w-]+\.)*(?:indeed(?:email)?|linkedin|ziprecruiter|glassdoor|monster|careerbuilder)\.com/i
+    .test(String(fromAddress || ''));
+}
 import api from '../api';
 import { useAuth } from '../context/AuthContext';
 import CreateCandidateModal from './CreateCandidateModal';
@@ -540,7 +547,13 @@ export default function OnboardingInbox() {
                       >
                         <Link2 size={14} /> {isVoicemailFrom(thread?.messages?.[0]?.from) ? 'Tie to candidate' : 'Link'}
                       </button>
-                      <button type="button" onClick={() => setCreateCandidateOpen(true)} disabled={busy} title="Create candidate from this thread">
+                      <button
+                        type="button"
+                        onClick={() => setCreateCandidateOpen(true)}
+                        disabled={busy}
+                        title="Create candidate from this thread"
+                        className={`ib-new-candidate-btn${isJobBoardFrom(thread?.messages?.[0]?.from) ? ' is-job-board' : ''}`}
+                      >
                         <UserPlus size={14} /> New candidate
                       </button>
                     </>
