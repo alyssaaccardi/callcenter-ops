@@ -280,20 +280,27 @@ export default function CandidateDrawer({
                   <div className="cdrawer-interview-actions">
                     <button type="button" onClick={() => onEditInterview?.(candidate, interview)}>Reschedule</button>
                     <button type="button" className="danger" onClick={() => onCancelInterview?.(interview, candidate.name)}>Cancel</button>
+                    <button
+                      type="button"
+                      className={`primary${hasCompletedChecklist(checklists) ? ' is-done' : ''}`}
+                      disabled={creatingChecklist}
+                      onClick={() => openOrCreateChecklist(checklists, setCreatingChecklist, setOpenChecklist, setError, load, candidateId)}
+                    >
+                      <ClipboardList size={13} /> {checklistButtonLabel(checklists, creatingChecklist)}
+                    </button>
                     <button type="button" className="primary" onClick={() => onRecordOutcome?.(candidate, interview)}>Record outcome</button>
                   </div>
                 </div>
               </section>
             )}
 
-            {stageShowsChecklistSection(candidate.stage) && (
+            {/* History list — show past checklists for any post-Interview Set stage, or if
+                multiple exist on an Interview Set candidate (reschedules). */}
+            {stageShowsChecklistSection(candidate.stage) && checklists.length > 0 && (
+              candidate.stage !== 'Interview Set' || checklists.length > 1
+            ) && (
               <section className="cdrawer-section">
-                <h3>Interview Checklist</h3>
-                {checklists.length === 0 && candidate.stage === 'Interview Set' && (
-                  <div className="cdrawer-muted" style={{ fontSize: 12, marginBottom: 6 }}>
-                    <AlertTriangle size={12} style={{ verticalAlign: '-2px', color: '#b45309' }} /> No checklist on file yet.
-                  </div>
-                )}
+                <h3>Interview checklist history</h3>
                 <div className="cdrawer-checklist-list">
                   {checklists.map(cl => (
                     <button
@@ -313,25 +320,18 @@ export default function CandidateDrawer({
                     </button>
                   ))}
                 </div>
-                <button
-                  type="button"
-                  className="cdrawer-add-call"
-                  disabled={creatingChecklist}
-                  onClick={async () => {
-                    setCreatingChecklist(true);
-                    try {
-                      const { data } = await api.post(`/api/onboarding/candidates/${candidateId}/interview-checklists`);
-                      await load();
-                      setOpenChecklist(data.checklist);
-                    } catch (e) {
-                      setError(e.response?.data?.error || 'Could not create checklist.');
-                    } finally {
-                      setCreatingChecklist(false);
-                    }
-                  }}
-                >
-                  <ClipboardList size={12} /> {creatingChecklist ? 'Creating…' : 'New interview checklist'}
-                </button>
+                {/* "New checklist" button for stages other than Interview Set where the
+                    Interview section (with its button) isn't rendered. */}
+                {candidate.stage !== 'Interview Set' && (
+                  <button
+                    type="button"
+                    className="cdrawer-add-call"
+                    disabled={creatingChecklist}
+                    onClick={() => openOrCreateChecklist(null, setCreatingChecklist, setOpenChecklist, setError, load, candidateId)}
+                  >
+                    <ClipboardList size={12} /> {creatingChecklist ? 'Creating…' : 'New interview checklist'}
+                  </button>
+                )}
               </section>
             )}
 
@@ -511,4 +511,42 @@ function stageShowsChecklistSection(stage) {
     'No-Show',
     'Rejected',
   ].includes(stage);
+}
+
+function hasCompletedChecklist(checklists) {
+  return (checklists || []).some(cl => cl.completed_at);
+}
+
+function checklistButtonLabel(checklists, creating) {
+  if (creating) return 'Opening…';
+  const list = checklists || [];
+  const draft = list.find(cl => !cl.completed_at);
+  if (draft) return 'Resume interview checklist';
+  if (list.some(cl => cl.completed_at)) return 'View interview checklist';
+  return 'Interview checklist';
+}
+
+// If a draft checklist exists, open it. Else create a new one and open.
+// Pass `existingChecklists=null` to always create new (used from the history
+// list section for post-Interview Set stages).
+async function openOrCreateChecklist(existingChecklists, setCreating, setOpen, setError, reload, candidateId) {
+  setCreating(true);
+  try {
+    if (existingChecklists) {
+      const draft = existingChecklists.find(cl => !cl.completed_at);
+      if (draft) { setOpen(draft); return; }
+      // No draft — if a completed one already exists, open the most recent so
+      // the admin sees what's there before adding another. They can click
+      // "New interview checklist" from the history list if they want a fresh one.
+      const completed = existingChecklists.find(cl => cl.completed_at);
+      if (completed) { setOpen(completed); return; }
+    }
+    const { data } = await api.post(`/api/onboarding/candidates/${candidateId}/interview-checklists`);
+    await reload();
+    setOpen(data.checklist);
+  } catch (e) {
+    setError(e.response?.data?.error || 'Could not open the checklist.');
+  } finally {
+    setCreating(false);
+  }
 }

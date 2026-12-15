@@ -703,7 +703,9 @@
 .cdrawer-interview-actions { display: flex; gap: 6px; margin-top: 4px; }
 .cdrawer-interview-actions button { display: inline-flex; align-items: center; gap: 4px; padding: 5px 10px; border: 1px solid var(--border); border-radius: var(--r-sm); background: var(--surface); color: var(--text); font: 600 11px var(--font-sans); cursor: pointer; }
 .cdrawer-interview-actions button.primary { background: var(--royal-600); color: white; border-color: var(--royal-600); }
+.cdrawer-interview-actions button.primary.is-done { background: #16a34a; border-color: #16a34a; }
 .cdrawer-interview-actions button.danger { color: var(--crit-700); border-color: var(--crit-100); }
+.cdrawer-interview-actions { flex-wrap: wrap; }
 
 .cdrawer-resume-pdf { width: 100%; height: 420px; border: 1px solid var(--border); border-radius: var(--r-sm); background: var(--surface-sunken); }
 .cdrawer-resume-link { display: inline-flex; align-items: center; gap: 5px; padding: 7px 12px; border: 1px solid var(--border); border-radius: var(--r-sm); color: var(--royal-700); text-decoration: none; font-weight: 600; font-size: 12px; }
