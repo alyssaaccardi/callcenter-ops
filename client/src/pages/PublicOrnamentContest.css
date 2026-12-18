@@ -77,7 +77,7 @@
 
 /* "Don't be a baby grinch" nudge under the subtitle */
 .oc-grinch { display: inline-flex; align-items: center; gap: 14px; margin-top: 14px; padding: 10px 22px 10px 10px; background: #5DD39E; color: #0A1C38; border-radius: 999px; font-weight: 700; font-size: 15px; box-shadow: 0 4px 0 var(--oc-navy-dark); animation: ocGrinchWiggle 3.5s ease-in-out infinite; transform-origin: center; }
-.oc-grinch-face { width: 64px; height: 64px; object-fit: contain; border-radius: 50%; background: #FFF8EC; padding: 3px; animation: ocGrinchPeek 2.5s ease-in-out infinite; display: inline-block; flex-shrink: 0; box-shadow: 0 2px 6px rgba(0,0,0,.25); }
+.oc-grinch-face { width: 64px; height: 64px; object-fit: contain; animation: ocGrinchPeek 2.5s ease-in-out infinite; display: inline-block; flex-shrink: 0; filter: drop-shadow(0 2px 3px rgba(0,0,0,.35)); }
 @media (max-width: 500px) {
   .oc-grinch { font-size: 13px; gap: 10px; padding: 8px 18px 8px 8px; }
   .oc-grinch-face { width: 52px; height: 52px; }
