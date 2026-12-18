@@ -504,7 +504,7 @@ export default function PublicOrnamentContest() {
           <img className={`oc-emblem${emblemSpin ? ' spin' : ''}`} src={EMBLEM_SRC} alt="Answering Legal" />
         </div>
         <div><span className="oc-pill">A SAVVY WINTER LUNCHEON</span></div>
-        <h1 className="oc-h1">Ornament <span className="amp">&amp;</span> Contest</h1>
+        <h1 className="oc-h1">Ornament Contest</h1>
         <p className="oc-sub">Fortune favors the festive. Pick your top 3!</p>
         <div className="oc-hype-row">
           <HypeTicker confirmedCount={config.confirmedCount} />
