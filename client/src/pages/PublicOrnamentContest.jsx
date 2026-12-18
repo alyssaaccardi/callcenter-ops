@@ -507,7 +507,7 @@ export default function PublicOrnamentContest() {
         <h1 className="oc-h1">Ornament Contest</h1>
         <p className="oc-sub">Fortune favors the festive. Pick your top 3!</p>
         <div className="oc-grinch" aria-hidden="true">
-          <span className="oc-grinch-wink">😤</span>
+          <img className="oc-grinch-face" src="/ornament-contest-assets/brand/baby-grinch.png" alt="" />
           <span>Don't be a baby grinch — make sure you vote!</span>
         </div>
         <div className="oc-hype-row">

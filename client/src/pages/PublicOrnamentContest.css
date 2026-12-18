@@ -76,8 +76,8 @@
 .oc-controls button:hover { background: rgba(255,255,255,.2); }
 
 /* "Don't be a baby grinch" nudge under the subtitle */
-.oc-grinch { display: inline-flex; align-items: center; gap: 8px; margin-top: 12px; padding: 7px 16px; background: #5DD39E; color: #0A1C38; border-radius: 999px; font-weight: 700; font-size: 13px; box-shadow: 0 3px 0 var(--oc-navy-dark); animation: ocGrinchWiggle 3.5s ease-in-out infinite; transform-origin: center; }
-.oc-grinch-wink { font-size: 16px; animation: ocGrinchPeek 2.5s ease-in-out infinite; display: inline-block; }
+.oc-grinch { display: inline-flex; align-items: center; gap: 10px; margin-top: 12px; padding: 7px 18px 7px 8px; background: #5DD39E; color: #0A1C38; border-radius: 999px; font-weight: 700; font-size: 13px; box-shadow: 0 3px 0 var(--oc-navy-dark); animation: ocGrinchWiggle 3.5s ease-in-out infinite; transform-origin: center; }
+.oc-grinch-face { width: 36px; height: 36px; object-fit: contain; border-radius: 50%; background: #FFF8EC; padding: 2px; animation: ocGrinchPeek 2.5s ease-in-out infinite; display: inline-block; flex-shrink: 0; }
 @keyframes ocGrinchWiggle {
   0%, 100% { transform: rotate(-1.5deg); }
   50% { transform: rotate(1.5deg); }
