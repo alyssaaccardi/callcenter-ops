@@ -506,6 +506,10 @@ export default function PublicOrnamentContest() {
         <div><span className="oc-pill">A SAVVY WINTER LUNCHEON</span></div>
         <h1 className="oc-h1">Ornament Contest</h1>
         <p className="oc-sub">Fortune favors the festive. Pick your top 3!</p>
+        <div className="oc-grinch" aria-hidden="true">
+          <span className="oc-grinch-wink">😤</span>
+          <span>Don't be a baby grinch — make sure you vote!</span>
+        </div>
         <div className="oc-hype-row">
           <HypeTicker confirmedCount={config.confirmedCount} />
           <Countdown closesAt={config.closesAt} />
