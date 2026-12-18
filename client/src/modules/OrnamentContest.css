@@ -1,0 +1,74 @@
+/* Admin: Ornament Contest */
+
+.ocadm-wrap { padding: 20px; max-width: 1200px; }
+.ocadm-head { display: flex; flex-wrap: wrap; align-items: center; gap: 12px; margin-bottom: 18px; }
+.ocadm-head h1 { margin: 0; font-size: 22px; }
+.ocadm-head .sub { color: var(--muted); font-size: 13px; }
+.ocadm-head .spacer { flex: 1; }
+
+.ocadm-pill { padding: 5px 11px; border-radius: 999px; font-weight: 600; font-size: 12px; background: var(--surface-2, #eee); color: var(--text); border: 1px solid var(--border, #ddd); }
+.ocadm-pill.open { background: #DCFCE7; color: #0F5132; border-color: #BBF7D0; }
+.ocadm-pill.closed { background: #FEE2E2; color: #7F1D1D; border-color: #FECACA; }
+
+.ocadm-btn { padding: 7px 14px; border-radius: 8px; border: 1px solid var(--border, #ccc); background: var(--surface, #fff); color: var(--text); cursor: pointer; font-weight: 600; font-size: 13px; }
+.ocadm-btn:hover { background: var(--surface-hover, #f3f3f3); }
+.ocadm-btn.primary { background: #13305C; color: #FFF8EC; border-color: #13305C; }
+.ocadm-btn.primary:hover { background: #0A1C38; }
+.ocadm-btn.danger { background: #C2353A; color: white; border-color: #C2353A; }
+.ocadm-btn.ghost { background: transparent; }
+
+.ocadm-grid { display: grid; grid-template-columns: repeat(auto-fit, minmax(160px, 1fr)); gap: 10px; margin-bottom: 20px; }
+.ocadm-stat { background: var(--surface, #fff); border: 1px solid var(--border, #eee); border-radius: 10px; padding: 12px 14px; }
+.ocadm-stat .n { font-size: 24px; font-weight: 700; color: var(--text); }
+.ocadm-stat .l { font-size: 12px; color: var(--muted); text-transform: uppercase; letter-spacing: .06em; }
+
+.ocadm-section { background: var(--surface, #fff); border: 1px solid var(--border, #eee); border-radius: 12px; margin-bottom: 18px; overflow: hidden; }
+.ocadm-section-head { padding: 12px 16px; display: flex; align-items: center; justify-content: space-between; border-bottom: 1px solid var(--border, #eee); background: var(--surface-2, #fafafa); }
+.ocadm-section-head h2 { margin: 0; font-size: 16px; }
+.ocadm-section-body { padding: 14px 16px; }
+
+.ocadm-podium { display: flex; justify-content: center; align-items: flex-end; gap: 14px; margin: 28px 0 12px; min-height: 240px; flex-wrap: wrap; }
+.ocadm-podium .step { text-align: center; }
+.ocadm-podium .step img { width: 120px; height: 120px; object-fit: cover; border-radius: 16px; border: 4px solid #FFC83D; box-shadow: 0 6px 0 #0A1C38; }
+.ocadm-podium .step .name { font-weight: 700; margin-top: 8px; max-width: 140px; }
+.ocadm-podium .step .bar { margin-top: 6px; padding: 6px 12px; border-radius: 8px; color: #0A1C38; font-weight: 700; display: inline-block; }
+.ocadm-podium .step.p1 .bar { background: #FFC83D; }
+.ocadm-podium .step.p2 .bar { background: #7FD3F7; }
+.ocadm-podium .step.p3 .bar { background: #FF9EB5; }
+.ocadm-podium .step .pts { font-size: 12px; color: var(--muted); margin-top: 4px; }
+
+.ocadm-results-table { width: 100%; border-collapse: collapse; font-size: 13px; }
+.ocadm-results-table th, .ocadm-results-table td { padding: 8px 10px; text-align: left; border-bottom: 1px solid var(--border, #eee); vertical-align: middle; }
+.ocadm-results-table th { background: var(--surface-2, #fafafa); font-weight: 600; font-size: 11px; text-transform: uppercase; letter-spacing: .04em; color: var(--muted); }
+.ocadm-results-table td.center, .ocadm-results-table th.center { text-align: center; }
+.ocadm-results-table td img { width: 44px; height: 44px; object-fit: cover; border-radius: 8px; vertical-align: middle; margin-right: 10px; }
+
+.ocadm-ballots-table { width: 100%; border-collapse: collapse; font-size: 13px; }
+.ocadm-ballots-table th, .ocadm-ballots-table td { padding: 8px 10px; text-align: left; border-bottom: 1px solid var(--border, #eee); }
+.ocadm-ballots-table th { background: var(--surface-2, #fafafa); font-size: 11px; text-transform: uppercase; color: var(--muted); }
+.ocadm-status { padding: 2px 8px; border-radius: 999px; font-size: 11px; font-weight: 600; }
+.ocadm-status.confirmed { background: #DCFCE7; color: #0F5132; }
+.ocadm-status.pending   { background: #FEF3C7; color: #78350F; }
+.ocadm-status.disqualified { background: #FEE2E2; color: #7F1D1D; }
+
+.ocadm-flags { list-style: none; padding: 0; margin: 0; }
+.ocadm-flags li { padding: 6px 10px; border-left: 3px solid #C2353A; margin-bottom: 4px; background: #FFF3F3; color: #7F1D1D; font-size: 13px; border-radius: 4px; }
+.ocadm-flags li .kind { font-weight: 700; margin-right: 8px; text-transform: uppercase; font-size: 11px; }
+
+/* Fullscreen reveal mode */
+.ocadm-reveal { position: fixed; inset: 0; z-index: 9999; background: #13305C; color: #FFF8EC; display: flex; flex-direction: column; align-items: center; justify-content: center; padding: 20px; font-family: 'Fredoka', system-ui, sans-serif; }
+.ocadm-reveal .close { position: absolute; top: 14px; right: 14px; background: #FFC83D; color: #13305C; border: none; border-radius: 999px; padding: 8px 14px; font-weight: 700; cursor: pointer; }
+.ocadm-reveal-stage { display: flex; gap: 20px; align-items: flex-end; margin-top: 30px; flex-wrap: wrap; justify-content: center; }
+.ocadm-reveal-slot { display: flex; flex-direction: column; align-items: center; width: 260px; opacity: 0; transform: translateY(40px); transition: opacity .8s ease, transform .8s ease; }
+.ocadm-reveal-slot.show { opacity: 1; transform: translateY(0); }
+.ocadm-reveal-slot img { width: 240px; height: 240px; object-fit: cover; border-radius: 22px; border: 6px solid #FFC83D; box-shadow: 0 12px 0 #0A1C38; }
+.ocadm-reveal-slot .name { font-family: 'Bagel Fat One', cursive; font-size: 28px; color: #FFC83D; margin-top: 14px; text-align: center; }
+.ocadm-reveal-slot .prize { background: #FFC83D; color: #0A1C38; padding: 10px 20px; border-radius: 999px; font-weight: 700; margin-top: 10px; }
+.ocadm-reveal-slot.p2 .prize { background: #7FD3F7; }
+.ocadm-reveal-slot.p3 .prize { background: #FF9EB5; }
+.ocadm-reveal-slot .rank { font-family: 'Bagel Fat One', cursive; font-size: 54px; color: #FFF8EC; text-shadow: 0 4px 0 #0A1C38; }
+.ocadm-reveal-title { font-family: 'Bagel Fat One', cursive; font-size: 48px; color: #FFC83D; text-shadow: 0 5px 0 #0A1C38; text-align: center; }
+.ocadm-reveal-intro { font-size: 18px; color: #CFE6F7; margin-top: 10px; }
+.ocadm-reveal-spot { position: absolute; width: 400px; height: 400px; border-radius: 50%; background: radial-gradient(circle, rgba(255,200,61,.35), transparent 70%); pointer-events: none; }
+
+.ocadm-controls-row { display: flex; gap: 10px; flex-wrap: wrap; align-items: center; margin-top: 10px; }

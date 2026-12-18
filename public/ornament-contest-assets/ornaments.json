@@ -1,0 +1,100 @@
+[
+  {
+    "id": 1,
+    "slug": "oh-deer-snow-globe",
+    "name": "Oh Deer! Snow Globe",
+    "photo": "photos/01-oh-deer-snow-globe.jpg"
+  },
+  {
+    "id": 2,
+    "slug": "bundled-up-bulb",
+    "name": "Bundled-Up Bulb",
+    "photo": "photos/02-bundled-up-bulb.jpg"
+  },
+  {
+    "id": 3,
+    "slug": "frosty-flake",
+    "name": "Frosty Flake",
+    "photo": "photos/03-frosty-flake.jpg"
+  },
+  {
+    "id": 4,
+    "slug": "pika-claus",
+    "name": "Pika-Claus",
+    "photo": "photos/04-pika-claus.jpg"
+  },
+  {
+    "id": 5,
+    "slug": "jolly-old-ball",
+    "name": "Jolly Old Ball",
+    "photo": "photos/05-jolly-old-ball.jpg"
+  },
+  {
+    "id": 6,
+    "slug": "all-bowed-up",
+    "name": "All Bow-ed Up",
+    "photo": "photos/06-all-bowed-up.jpg"
+  },
+  {
+    "id": 7,
+    "slug": "monkey-on-the-line",
+    "name": "Monkey on the Line",
+    "photo": "photos/07-monkey-on-the-line.jpg"
+  },
+  {
+    "id": 8,
+    "slug": "scoop-dreams",
+    "name": "Scoop Dreams",
+    "photo": "photos/08-scoop-dreams.jpg"
+  },
+  {
+    "id": 9,
+    "slug": "bling-jingle",
+    "name": "Bling Jingle",
+    "photo": "photos/09-bling-jingle.jpg"
+  },
+  {
+    "id": 10,
+    "slug": "santas-stand-in",
+    "name": "Franny Clause is Comin' to Town",
+    "photo": "photos/10-santas-stand-in.jpg",
+    "video": "videos/10-santas-stand-in.mp4",
+    "hasSound": true
+  },
+  {
+    "id": 11,
+    "slug": "just-ornament",
+    "name": "Just Ornament",
+    "photo": "photos/11-just-ornament.jpg"
+  },
+  {
+    "id": 12,
+    "slug": "sweet-tooth-sphere",
+    "name": "Sweet Tooth Sphere",
+    "photo": "photos/12-sweet-tooth-sphere.jpg"
+  },
+  {
+    "id": 13,
+    "slug": "one-million-latkes",
+    "name": "One Million Latkes",
+    "photo": "photos/13-one-million-latkes.jpg"
+  },
+  {
+    "id": 14,
+    "slug": "chill-vibes-globe",
+    "name": "Chill Vibes Globe",
+    "photo": "photos/14-chill-vibes-globe.jpg"
+  },
+  {
+    "id": 15,
+    "slug": "cold-hard-cash",
+    "name": "Cold Hard Cash",
+    "photo": "photos/15-cold-hard-cash.jpg"
+  },
+  {
+    "id": 16,
+    "slug": "googly-elf",
+    "name": "Googly Elf",
+    "photo": "photos/16-googly-elf.jpg"
+  }
+]

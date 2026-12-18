@@ -8757,6 +8757,12 @@ const _publicApplyRoutes = require('./server/onboarding/public-routes').build({
 app.use('/api/public/apply', _publicApplyRoutes);
 app.use('/api/onboarding', requireRole('super_admin', 'onboarding'), _onboardingRoutes);
 
+// ─── Ornament Contest ─────────────────────────────────────────────────────────
+// Public voting + admin results. The public routes mount BEFORE the SPA
+// catch-all and carry no auth; the admin routes are gated to Ops roles.
+app.use('/api/public/ornament-contest', require('./server/ornament-contest/public-routes'));
+app.use('/api/ornament-contest', requireRole('super_admin', 'call_center_ops'), require('./server/ornament-contest/admin-routes'));
+
 app.use('/api/grid', requireRole('super_admin', 'staffing'), (req, res, next) => {
   if (!_gridwatchRouter) return res.status(503).json({ error: 'Grid Watch initializing' });
   return _gridwatchRouter(req, res, next);

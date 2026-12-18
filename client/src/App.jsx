@@ -43,6 +43,8 @@ import QaTesting from './modules/QaTesting';
 import AiBotQc, { RecordingView } from './modules/AiBotQc';
 import OnboardingBoard from './modules/OnboardingBoard';
 import PublicApplyPage from './pages/PublicApplyPage';
+import OrnamentContest from './modules/OrnamentContest';
+import PublicOrnamentContest from './pages/PublicOrnamentContest';
 
 // Single source of truth for which "experience" a user gets at the root URL.
 // scriptor-only users get the chrome-less Rob-osetta Stone app (no sidebar);
@@ -130,6 +132,7 @@ function DashboardInner({ user, defaultModule }) {
     onboarding:         isOnboarding ? <OnboardingBoard /> : null,
     'qa-testing':        isQa        ? <QaTesting /> : null,
     'ai-bot-qc':         isAiBotQc   ? <AiBotQc /> : null,
+    'ornament-contest':  isOps       ? <OrnamentContest /> : null,
   };
 
   if (!Object.values(moduleMap).some(Boolean)) return <NoDashboardAccess user={user} />;
@@ -204,12 +207,13 @@ function PublicRoutes() {
   return (
     <Routes>
       <Route path="/apply/:token" element={<PublicApplyPage />} />
+      <Route path="/letswok" element={<PublicOrnamentContest />} />
     </Routes>
   );
 }
 
 export default function App() {
-  if (typeof window !== 'undefined' && /^\/apply\//.test(window.location.pathname)) {
+  if (typeof window !== 'undefined' && /^\/(apply\/|letswok$|letswok\/)/.test(window.location.pathname)) {
     return (
       <BrowserRouter>
         <PublicRoutes />
@@ -225,6 +229,7 @@ export default function App() {
             <Route path="/login"          element={<LoginPage />} />
             <Route path="/dialed-in"      element={<DialedInPage />} />
             <Route path="/apply/:token"   element={<PublicApplyPage />} />
+            <Route path="/letswok" element={<PublicOrnamentContest />} />
             <Route path="/support-dash"   element={<SupportTVPage />} />
             <Route path="/tech-dash"      element={<TechTVPage />} />
             <Route path="/admin-tv"       element={<AdminTVPage />} />

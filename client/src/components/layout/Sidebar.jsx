@@ -10,6 +10,7 @@ const ALL_NAV_ITEMS = [
   { id: 'monday',           icon: '📋', label: 'Agent Board',                      roles: ['super_admin', 'call_center_ops'], section: 'Operations'    },
   { id: 'mitel-leaderboard', icon: '🏅', label: 'Mitel Leaderboard',               roles: ['super_admin', 'call_center_ops'], section: 'Operations'    },
   { id: 'staff-broadcast',  icon: '📣', label: 'Staff Site',                        roles: ['super_admin', 'call_center_ops'], section: 'Operations'    },
+  { id: 'ornament-contest', icon: '🎄', label: 'Ornament Contest',                 roles: ['super_admin', 'call_center_ops'], section: 'Operations'    },
   { id: 'settings',         icon: '⚙️', label: 'Settings',                         roles: ['super_admin', 'call_center_ops'], section: 'Operations'    },
   { id: 'support-center',   icon: '🎧', label: 'Support Center',                   roles: ['super_admin', 'support'],         section: 'Support'       },
   { id: 'account-review',   icon: '🔍', label: 'Account Review',                   roles: ['super_admin', 'support'],         section: 'Support'       },
