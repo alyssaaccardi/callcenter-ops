@@ -226,10 +226,11 @@ function Lightbox({ ornaments, index, onClose, onNav, picks, onRank }) {
         <button className="oc-lb-nav next" onClick={() => onNav(1)} aria-label="Next">›</button>
       </div>
       <div className="oc-lb-bottom">
+        <div className="oc-lb-hint">⟵ swipe or use ← → arrow keys to browse ⟶</div>
         <div className="oc-rank-row">
-          <button className={`oc-rank-btn r1${myRank === 1 ? ' assigned' : ''}`} onClick={() => onRank(o.id, 1)}>🥇 1st $300</button>
-          <button className={`oc-rank-btn r2${myRank === 2 ? ' assigned' : ''}`} onClick={() => onRank(o.id, 2)}>🥈 2nd $200</button>
-          <button className={`oc-rank-btn r3${myRank === 3 ? ' assigned' : ''}`} onClick={() => onRank(o.id, 3)}>🥉 3rd $100</button>
+          <button className={`oc-rank-btn r1${myRank === 1 ? ' assigned' : ''}`} onClick={() => onRank(o.id, 1)}>{myRank === 1 ? '🥇 1st ✓ ($300)' : '🥇 Pick 1st ($300)'}</button>
+          <button className={`oc-rank-btn r2${myRank === 2 ? ' assigned' : ''}`} onClick={() => onRank(o.id, 2)}>{myRank === 2 ? '🥈 2nd ✓ ($200)' : '🥈 Pick 2nd ($200)'}</button>
+          <button className={`oc-rank-btn r3${myRank === 3 ? ' assigned' : ''}`} onClick={() => onRank(o.id, 3)}>{myRank === 3 ? '🥉 3rd ✓ ($100)' : '🥉 Pick 3rd ($100)'}</button>
         </div>
       </div>
     </div>
@@ -361,9 +362,17 @@ export default function PublicOrnamentContest() {
     setPicks(p => ({ ...p, [slotKey]: null }));
   }
 
-  const allPicked = picks.first && picks.second && picks.third && name.trim() && /^[^\s@]+@[^\s@]+\.[^\s@]{2,}$/.test(email.trim());
+  const emailValid = /^[^\s@]+@[^\s@]+\.[^\s@]{2,}$/.test(email.trim());
+  const nameValid = name.trim().length > 0;
   const pickCount = [picks.first, picks.second, picks.third].filter(Boolean).length;
-  const copyByCount = ['Pick your Head Chef! 🥢', 'Two more to go!', 'One more spot on the menu!', 'Order up! Ready to submit 🎉'];
+  const allPicked = pickCount === 3 && nameValid && emailValid;
+
+  // What's the voter's next action? Used for ballot-bar guidance + submit-disabled reason.
+  const nextStep =
+    pickCount < 3                 ? { stage: 'picks', msg: `Pick ${3 - pickCount} more ornament${3 - pickCount === 1 ? '' : 's'}` } :
+    !nameValid                    ? { stage: 'name',  msg: 'Add your name below' } :
+    !emailValid                   ? { stage: 'email', msg: 'Add a valid email' } :
+                                    { stage: 'ready', msg: 'Order up! Ready to submit 🎉' };
 
   const byId = useMemo(() => {
     const m = new Map();
@@ -506,6 +515,32 @@ export default function PublicOrnamentContest() {
             Kitchen's closed! Results coming soon.
           </div>
         )}
+
+        {!votingClosed && (
+          <div className="oc-howto" role="note" aria-label="How to vote">
+            <div className="oc-howto-step">
+              <div className="oc-howto-num">1</div>
+              <div>
+                <strong>Browse the ornaments</strong>
+                <span>Tap any photo to zoom in. Look for the 🔊 badge — one makes noise!</span>
+              </div>
+            </div>
+            <div className="oc-howto-step">
+              <div className="oc-howto-num">2</div>
+              <div>
+                <strong>Rank your top 3</strong>
+                <span>Tap <b>🥇 Pick 1st</b>, <b>🥈 2nd</b>, and <b>🥉 3rd</b> under your favorites.</span>
+              </div>
+            </div>
+            <div className="oc-howto-step">
+              <div className="oc-howto-num">3</div>
+              <div>
+                <strong>Add your info &amp; submit</strong>
+                <span>Enter your name and email in the bar at the bottom, then hit Submit.</span>
+              </div>
+            </div>
+          </div>
+        )}
       </header>
 
       <main className="oc-page" style={{ paddingTop: 0 }}>
@@ -530,9 +565,24 @@ export default function PublicOrnamentContest() {
                 </div>
                 <div className="oc-card-name">{o.name}</div>
                 <div className="oc-rank-row">
-                  <button className={`oc-rank-btn r1${myRank === 1 ? ' assigned' : ''}`} onClick={() => assignRank(o.id, 1)} disabled={votingClosed}>🥇 1st</button>
-                  <button className={`oc-rank-btn r2${myRank === 2 ? ' assigned' : ''}`} onClick={() => assignRank(o.id, 2)} disabled={votingClosed}>🥈 2nd</button>
-                  <button className={`oc-rank-btn r3${myRank === 3 ? ' assigned' : ''}`} onClick={() => assignRank(o.id, 3)} disabled={votingClosed}>🥉 3rd</button>
+                  <button
+                    className={`oc-rank-btn r1${myRank === 1 ? ' assigned' : ''}`}
+                    onClick={() => assignRank(o.id, 1)}
+                    disabled={votingClosed}
+                    title={myRank === 1 ? 'Your 1st-place pick' : 'Vote this as 1st place'}
+                  >{myRank === 1 ? '🥇 1st ✓' : '🥇 Pick 1st'}</button>
+                  <button
+                    className={`oc-rank-btn r2${myRank === 2 ? ' assigned' : ''}`}
+                    onClick={() => assignRank(o.id, 2)}
+                    disabled={votingClosed}
+                    title={myRank === 2 ? 'Your 2nd-place pick' : 'Vote this as 2nd place'}
+                  >{myRank === 2 ? '🥈 2nd ✓' : '🥈 Pick 2nd'}</button>
+                  <button
+                    className={`oc-rank-btn r3${myRank === 3 ? ' assigned' : ''}`}
+                    onClick={() => assignRank(o.id, 3)}
+                    disabled={votingClosed}
+                    title={myRank === 3 ? 'Your 3rd-place pick' : 'Vote this as 3rd place'}
+                  >{myRank === 3 ? '🥉 3rd ✓' : '🥉 Pick 3rd'}</button>
                 </div>
               </div>
             );
@@ -554,33 +604,49 @@ export default function PublicOrnamentContest() {
       {!votingClosed && (
         <div className="oc-ballot-bar" role="region" aria-label="Your ballot">
           <div className="oc-bb-inner">
+            <div className="oc-bb-title">
+              <span className="oc-bb-progress">Your ballot · {pickCount} of 3 picks</span>
+              <span className={`oc-bb-copy oc-bb-next-${nextStep.stage}`}>{nextStep.msg}</span>
+            </div>
             <div className="oc-bb-slots">
               {[1, 2, 3].map(rank => {
                 const key = rank === 1 ? 'first' : rank === 2 ? 'second' : 'third';
                 const id = picks[key];
                 const orn = id ? byId.get(id) : null;
                 const medal = rank === 1 ? '🥇' : rank === 2 ? '🥈' : '🥉';
+                const label = rank === 1 ? '1st' : rank === 2 ? '2nd' : '3rd';
                 return (
-                  <div
-                    key={rank}
-                    className={`oc-bb-slot s${rank}${orn ? ' filled' : ''}`}
-                    onClick={() => orn && clearRank(rank)}
-                    title={orn ? `Remove ${orn.name}` : `Rank #${rank}`}
-                  >
-                    <div className="hook" />
-                    {orn ? <img src={orn.photoUrl} alt={orn.name} /> : medal}
-                    <div className="medal">{medal}</div>
+                  <div className="oc-bb-slot-wrap" key={rank}>
+                    <div
+                      className={`oc-bb-slot s${rank}${orn ? ' filled' : ''}`}
+                      onClick={() => orn && clearRank(rank)}
+                      title={orn ? `Tap to remove ${orn.name}` : `Your ${label} pick will appear here`}
+                    >
+                      <div className="hook" />
+                      {orn ? <img src={orn.photoUrl} alt={orn.name} /> : medal}
+                      <div className="medal">{medal}</div>
+                    </div>
+                    <div className="oc-bb-slot-label">
+                      {orn ? <span title={orn.name}>{orn.name.length > 14 ? orn.name.slice(0, 13) + '…' : orn.name}</span> : <span className="muted">{label} pick</span>}
+                    </div>
                   </div>
                 );
               })}
             </div>
-            <div className="oc-bb-copy">{copyByCount[pickCount]}</div>
-            <button className="oc-bb-submit" disabled={!allPicked || submitting} onClick={submitBallot}>
-              {submitting ? 'Submitting…' : 'Submit ballot'}
-            </button>
             <div className="oc-bb-form">
-              <input type="text" value={name} onChange={e => setName(e.target.value)} placeholder="Your name" aria-label="Name" />
-              <input type="email" value={email} onChange={e => setEmail(e.target.value)} placeholder="Your email" aria-label="Email" />
+              <label className="oc-bb-field">
+                <span>Name</span>
+                <input type="text" value={name} onChange={e => setName(e.target.value)} placeholder="e.g. Taylor Smith" autoComplete="name" />
+              </label>
+              <label className="oc-bb-field">
+                <span>Email (one ballot per email)</span>
+                <input type="email" value={email} onChange={e => setEmail(e.target.value)} placeholder="you@example.com" autoComplete="email" />
+              </label>
+            </div>
+            <div className="oc-bb-submit-row">
+              <button className="oc-bb-submit" disabled={!allPicked || submitting} onClick={submitBallot}>
+                {submitting ? 'Submitting…' : allPicked ? 'Submit my ballot 🎄' : nextStep.msg}
+              </button>
             </div>
             {error && step === 'vote' && <div className="oc-error" style={{ width: '100%', textAlign: 'center' }}>{error}</div>}
           </div>
@@ -635,7 +701,26 @@ export default function PublicOrnamentContest() {
             <FortuneCookie fortune={fortune} />
             <h2 style={{ marginTop: 20 }}>Your vote is in the wok! 🥢</h2>
             <p>Thanks, {name.split(/\s+/)[0]}! Winners get announced at the luncheon.</p>
+            {(picks.first || picks.second || picks.third) && (
+              <div className="oc-done-summary">
+                <div className="oc-done-title">Your ballot:</div>
+                <ol className="oc-done-list">
+                  {['first', 'second', 'third'].map((k, i) => {
+                    const orn = byId.get(picks[k]);
+                    if (!orn) return null;
+                    const medal = ['🥇', '🥈', '🥉'][i];
+                    return (
+                      <li key={k}>
+                        <img src={orn.photoUrl} alt="" />
+                        <span>{medal} <strong>{orn.name}</strong></span>
+                      </li>
+                    );
+                  })}
+                </ol>
+              </div>
+            )}
             {isRevote && <p style={{ fontSize: 12, opacity: .7 }}>Your earlier ballot was replaced.</p>}
+            <p style={{ fontSize: 12, opacity: .6, marginTop: 14 }}>Changed your mind? You can revisit this page and submit again with the same email to replace your picks.</p>
           </div>
         </div>
       )}
