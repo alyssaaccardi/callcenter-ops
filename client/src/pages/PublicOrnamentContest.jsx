@@ -631,7 +631,7 @@ export default function PublicOrnamentContest() {
                       <div className="medal">{medal}</div>
                     </div>
                     <div className="oc-bb-slot-label">
-                      {orn ? <span title={orn.name}>{orn.name.length > 14 ? orn.name.slice(0, 13) + '…' : orn.name}</span> : <span className="muted">{label} pick</span>}
+                      {orn ? <span title={orn.name}>{orn.name}</span> : <span className="muted">{label} pick</span>}
                     </div>
                   </div>
                 );
@@ -648,8 +648,13 @@ export default function PublicOrnamentContest() {
               </label>
             </div>
             <div className="oc-bb-submit-row">
-              <button className="oc-bb-submit" disabled={!allPicked || submitting} onClick={submitBallot}>
-                {submitting ? 'Submitting…' : allPicked ? 'Submit my ballot 🎄' : nextStep.msg}
+              <button
+                className={`oc-bb-submit${allPicked ? ' ready' : ''}`}
+                disabled={!allPicked || submitting}
+                onClick={submitBallot}
+                title={allPicked ? 'Submit your ballot' : nextStep.msg}
+              >
+                {submitting ? 'Submitting…' : 'Submit my ballot 🎄'}
               </button>
             </div>
             {error && step === 'vote' && <div className="oc-error" style={{ width: '100%', textAlign: 'center' }}>{error}</div>}

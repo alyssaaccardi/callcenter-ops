@@ -106,8 +106,8 @@
   .oc-howto-step { font-size: 12.5px; }
 }
 
-/* Gallery */
-.oc-gallery { display: grid; grid-template-columns: repeat(auto-fill, minmax(240px, 1fr)); gap: 28px 18px; margin: 28px 0 110px; }
+/* Gallery — bottom margin keeps the last row clear of the sticky ballot bar. */
+.oc-gallery { display: grid; grid-template-columns: repeat(auto-fill, minmax(240px, 1fr)); gap: 28px 18px; margin: 28px 0 60px; }
 .oc-card { background: var(--oc-cream); color: var(--oc-navy); border-radius: 22px; padding: 14px 14px 16px; box-shadow: 0 10px 0 var(--oc-navy-dark); position: relative; transition: transform .25s ease; animation: ocDrop .7s cubic-bezier(.3,1.5,.6,1) both; transform-origin: top center; }
 .oc-card:hover { transform: translateY(-6px) rotate(-1.2deg); }
 .oc-card-string { position: absolute; top: -18px; left: 50%; width: 1px; height: 18px; background: var(--oc-gold); transform: translateX(-50%); }
@@ -151,7 +151,7 @@
 .oc-bb-progress { font-weight: 700; font-size: 13px; color: var(--oc-navy); letter-spacing: .02em; background: var(--oc-gold); padding: 3px 10px; border-radius: 999px; }
 .oc-bb-slots { display: flex; gap: 14px; }
 .oc-bb-slot-wrap { display: flex; flex-direction: column; align-items: center; gap: 4px; }
-.oc-bb-slot-label { font-size: 11px; font-weight: 600; color: var(--oc-navy); max-width: 70px; text-align: center; line-height: 1.1; white-space: nowrap; overflow: hidden; text-overflow: ellipsis; }
+.oc-bb-slot-label { font-size: 11px; font-weight: 600; color: var(--oc-navy); width: 80px; text-align: center; line-height: 1.15; display: -webkit-box; -webkit-line-clamp: 2; -webkit-box-orient: vertical; overflow: hidden; }
 .oc-bb-slot-label .muted { color: #6b7a8c; font-weight: 500; }
 .oc-bb-slot { width: 60px; height: 60px; border-radius: 50%; border: 3px dashed var(--oc-navy); display: flex; align-items: center; justify-content: center; position: relative; font-size: 24px; color: var(--oc-navy); background: #fff; animation: ocHang 3s ease-in-out infinite; transform-origin: top center; cursor: default; }
 .oc-bb-slot.s1 { animation-delay: 0s; }
@@ -168,13 +168,16 @@
 .oc-bb-copy.oc-bb-next-picks { color: var(--oc-red); }
 .oc-bb-copy.oc-bb-next-name, .oc-bb-copy.oc-bb-next-email { color: #8B4513; }
 
-.oc-bb-field { display: flex; flex-direction: column; gap: 3px; flex: 1; min-width: 200px; }
+.oc-bb-form { align-items: flex-end; }
+.oc-bb-field { display: flex; flex-direction: column; gap: 3px; flex: 1; min-width: 220px; }
 .oc-bb-field > span { font-size: 11px; font-weight: 600; color: var(--oc-navy); letter-spacing: .02em; }
 .oc-bb-submit-row { display: flex; width: 100%; justify-content: center; }
-.oc-bb-submit { background: var(--oc-gold); color: var(--oc-navy-dark); border: none; padding: 12px 22px; border-radius: 999px; font-family: 'Fredoka', sans-serif; font-weight: 700; font-size: 16px; cursor: pointer; box-shadow: 0 4px 0 var(--oc-navy-dark); }
-.oc-bb-submit:disabled { background: #d9d6ce; color: #888; cursor: not-allowed; box-shadow: 0 2px 0 #666; }
+.oc-bb-submit { background: var(--oc-gold); color: var(--oc-navy-dark); border: none; padding: 12px 28px; border-radius: 999px; font-family: 'Fredoka', sans-serif; font-weight: 700; font-size: 16px; cursor: pointer; box-shadow: 0 4px 0 var(--oc-navy-dark); transition: transform .15s ease, box-shadow .15s ease; }
+.oc-bb-submit:disabled { background: #e5e2d6; color: #999; cursor: not-allowed; box-shadow: 0 2px 0 #b6b1a0; }
+.oc-bb-submit.ready { background: #5DD39E; color: var(--oc-navy-dark); animation: ocReadyPulse 1.8s ease-in-out infinite; }
 .oc-bb-submit:not(:disabled):hover { transform: translateY(-2px); box-shadow: 0 6px 0 var(--oc-navy-dark); }
 .oc-bb-submit:not(:disabled):active { transform: translateY(2px); box-shadow: 0 2px 0 var(--oc-navy-dark); }
+@keyframes ocReadyPulse { 0%,100% { transform: translateY(0); box-shadow: 0 4px 0 var(--oc-navy-dark); } 50% { transform: translateY(-2px); box-shadow: 0 6px 0 var(--oc-navy-dark); } }
 .oc-bb-form { display: flex; flex-wrap: wrap; gap: 8px; margin-top: 8px; width: 100%; justify-content: center; }
 .oc-bb-form input { border: 2px solid var(--oc-navy); background: #fff; color: var(--oc-navy); border-radius: 10px; padding: 9px 12px; font-family: 'Fredoka', sans-serif; font-size: 14px; width: 220px; max-width: 100%; }
 .oc-bb-form input:focus { outline: 2px solid var(--oc-gold); outline-offset: 1px; }
@@ -198,8 +201,9 @@
 .oc-lb-bottom .oc-rank-row { max-width: 520px; margin: 0 auto; }
 .oc-lb-hint { text-align: center; color: var(--oc-sky); font-size: 11px; opacity: .8; margin-bottom: 8px; letter-spacing: .04em; }
 
-/* Footer */
-.oc-footer { padding: 24px 12px 40px; text-align: center; color: var(--oc-cream); position: relative; margin-bottom: 110px; }
+/* Footer — the big margin-bottom clears the fixed ballot bar on every size. */
+.oc-footer { padding: 24px 12px 40px; text-align: center; color: var(--oc-cream); position: relative; margin-bottom: 340px; }
+@media (min-width: 720px) { .oc-footer { margin-bottom: 220px; } }
 .oc-footer-hdr { font-family: 'Bagel Fat One', cursive; font-size: clamp(22px, 5vw, 36px); color: var(--oc-gold); text-shadow: 0 3px 0 var(--oc-navy-dark); margin-bottom: 14px; }
 .oc-fortunes { display: flex; align-items: center; justify-content: center; gap: 8px; flex-wrap: wrap; }
 .oc-fortune-cookie { width: 64px; height: 64px; }
@@ -263,7 +267,13 @@
   .oc-card-name { font-size: 13px; min-height: 36px; }
   .oc-rank-btn { font-size: 10px; padding: 7px 2px; }
   .oc-controls { top: 94px; }
-  .oc-h1 { font-size: 40px; }
+  .oc-h1 { font-size: 40px; line-height: 1.02; }
+  .oc-sub { font-size: 14px; padding: 0 12px; }
   .oc-bb-slot { width: 52px; height: 52px; }
+  .oc-bb-slots { gap: 8px; }
+  .oc-bb-slot-label { width: 64px; font-size: 10px; }
   .oc-bb-form input { width: 100%; }
+  .oc-bb-progress { font-size: 12px; }
+  .oc-bb-copy { font-size: 13px; }
+  .oc-bb-submit { padding: 11px 20px; font-size: 15px; width: 100%; }
 }
