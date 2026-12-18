@@ -36,17 +36,23 @@ function Confetti({ run }) {
   );
 }
 
-function RevealFullscreen({ topThree, onClose }) {
-  // 3rd → 2nd → 1st reveal, drumroll-style pause.
-  const [shown, setShown] = useState([false, false, false]); // [3rd, 2nd, 1st]
+function RevealFullscreen({ topFour, onClose }) {
+  // Honorable Mention → 3rd → 2nd → 1st reveal, drumroll-style pause.
+  // Shape: [honorableMention, 1st, 2nd, 3rd] — matches scored results slice(0,4).
+  const [shown, setShown] = useState([false, false, false, false]); // [HM, 3rd, 2nd, 1st]
   const [confetti, setConfetti] = useState(false);
+  const hm = topFour[3];
+  const first = topFour[0];
+  const second = topFour[1];
+  const third = topFour[2];
 
   useEffect(() => {
-    const t3 = setTimeout(() => setShown([true, false, false]), 1500);
-    const t2 = setTimeout(() => setShown([true, true, false]), 4200);
-    const t1 = setTimeout(() => { setShown([true, true, true]); setConfetti(true); }, 7000);
-    const tc = setTimeout(() => setConfetti(false), 11000);
-    return () => { clearTimeout(t3); clearTimeout(t2); clearTimeout(t1); clearTimeout(tc); };
+    const tHm = setTimeout(() => setShown([true, false, false, false]), 1500);
+    const t3 = setTimeout(() => setShown([true, true, false, false]), 4000);
+    const t2 = setTimeout(() => setShown([true, true, true, false]), 6500);
+    const t1 = setTimeout(() => { setShown([true, true, true, true]); setConfetti(true); }, 9000);
+    const tc = setTimeout(() => setConfetti(false), 13000);
+    return () => { clearTimeout(tHm); clearTimeout(t3); clearTimeout(t2); clearTimeout(t1); clearTimeout(tc); };
   }, []);
 
   return (
@@ -54,33 +60,42 @@ function RevealFullscreen({ topThree, onClose }) {
       <button className="close" onClick={onClose}>Close ×</button>
       <div className="ocadm-reveal-title">Ornament Contest Winners</div>
       <div className="ocadm-reveal-intro">A Savvy Winter Luncheon · 2026</div>
+
+      {hm && (
+        <div className={`ocadm-reveal-hm${shown[0] ? ' show' : ''}`}>
+          <div className="hm-ribbon">⭐ Honorable Mention</div>
+          <img src={hm.photoUrl} alt={hm.name} />
+          <div className="hm-name">{hm.name}</div>
+        </div>
+      )}
+
       <div className="ocadm-reveal-stage">
-        <div className={`ocadm-reveal-slot p3${shown[0] ? ' show' : ''}`}>
+        <div className={`ocadm-reveal-slot p3${shown[1] ? ' show' : ''}`}>
           <div className="rank">🥉 3rd</div>
-          {topThree[2] && (
+          {third && (
             <>
-              <img src={topThree[2].photoUrl} alt={topThree[2].name} />
-              <div className="name">{topThree[2].name}</div>
+              <img src={third.photoUrl} alt={third.name} />
+              <div className="name">{third.name}</div>
               <div className="prize">$100</div>
             </>
           )}
         </div>
-        <div className={`ocadm-reveal-slot p1${shown[2] ? ' show' : ''}`} style={{ marginBottom: 0 }}>
+        <div className={`ocadm-reveal-slot p1${shown[3] ? ' show' : ''}`} style={{ marginBottom: 0 }}>
           <div className="rank">🥇 1st</div>
-          {topThree[0] && (
+          {first && (
             <>
-              <img src={topThree[0].photoUrl} alt={topThree[0].name} style={{ width: 300, height: 300 }} />
-              <div className="name">{topThree[0].name}</div>
+              <img src={first.photoUrl} alt={first.name} style={{ width: 300, height: 300 }} />
+              <div className="name">{first.name}</div>
               <div className="prize">$300</div>
             </>
           )}
         </div>
-        <div className={`ocadm-reveal-slot p2${shown[1] ? ' show' : ''}`}>
+        <div className={`ocadm-reveal-slot p2${shown[2] ? ' show' : ''}`}>
           <div className="rank">🥈 2nd</div>
-          {topThree[1] && (
+          {second && (
             <>
-              <img src={topThree[1].photoUrl} alt={topThree[1].name} />
-              <div className="name">{topThree[1].name}</div>
+              <img src={second.photoUrl} alt={second.name} />
+              <div className="name">{second.name}</div>
               <div className="prize">$200</div>
             </>
           )}
@@ -183,6 +198,10 @@ export default function OrnamentContest() {
   const counts = overview.counts;
   const results = overview.results;
   const topThree = results.slice(0, 3);
+  // Honorable mention = rank #4. Scored results are already sorted with tie
+  // breaks applied in the API, so position [3] is deterministic.
+  const honorableMention = results[3] && results[3].points > 0 ? results[3] : null;
+  const topFour = [...topThree, honorableMention].filter(Boolean);
   const emailModeLabel = overview.emailMode === 'gmail'
     ? '6-digit code via recruiting@ Gmail'
     : 'No code — ballots auto-confirmed';
@@ -268,6 +287,16 @@ export default function OrnamentContest() {
                 </div>
               )}
             </div>
+            {honorableMention && (
+              <div className="ocadm-hm-card" title="4th place — Honorable Mention">
+                <img src={honorableMention.photoUrl} alt={honorableMention.name} />
+                <div className="hm-body">
+                  <div className="hm-label">⭐ Honorable Mention · 4th place</div>
+                  <div className="hm-name">{honorableMention.name}</div>
+                  <div className="hm-pts">{honorableMention.points} pts · {honorableMention.v1}×🥇 · {honorableMention.v2}×🥈 · {honorableMention.v3}×🥉</div>
+                </div>
+              </div>
+            )}
           </div>
         </div>
       )}
@@ -287,16 +316,19 @@ export default function OrnamentContest() {
               </tr>
             </thead>
             <tbody>
-              {results.map(r => (
-                <tr key={r.id}>
-                  <td className="center"><strong>{r.rank}</strong></td>
-                  <td><img src={r.photoUrl} alt={r.name} />{r.name}</td>
-                  <td className="center"><strong>{r.points}</strong></td>
-                  <td className="center">{r.v1}</td>
-                  <td className="center">{r.v2}</td>
-                  <td className="center">{r.v3}</td>
-                </tr>
-              ))}
+              {results.map(r => {
+                const isHm = honorableMention && r.id === honorableMention.id;
+                return (
+                  <tr key={r.id} className={isHm ? 'oc-hm-row' : undefined}>
+                    <td className="center"><strong>{r.rank}</strong>{isHm && <div style={{ fontSize: 10, color: '#8B4513', fontWeight: 700 }}>⭐ HM</div>}</td>
+                    <td><img src={r.photoUrl} alt={r.name} />{r.name}</td>
+                    <td className="center"><strong>{r.points}</strong></td>
+                    <td className="center">{r.v1}</td>
+                    <td className="center">{r.v2}</td>
+                    <td className="center">{r.v3}</td>
+                  </tr>
+                );
+              })}
             </tbody>
           </table>
         </div>
@@ -367,7 +399,7 @@ export default function OrnamentContest() {
         </div>
       )}
 
-      {showReveal && <RevealFullscreen topThree={topThree} onClose={() => setShowReveal(false)} />}
+      {showReveal && <RevealFullscreen topFour={topFour} onClose={() => setShowReveal(false)} />}
     </div>
   );
 }
